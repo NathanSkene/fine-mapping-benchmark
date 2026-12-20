@@ -32,6 +32,8 @@
 ## Development run
 
 Run from this fork's root with the package's pinned susieR, digest and R >= 4.1.
+If using renv, first export the project library so the vanilla R process
+can find it with `export R_LIBS="$(Rscript -e 'cat(.libPaths()[1])')"`.
 Use a new directory for every round. The seed is public for this rehearsal.
 
 ```sh

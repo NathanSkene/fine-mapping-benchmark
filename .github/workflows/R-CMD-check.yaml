@@ -80,7 +80,8 @@ jobs:
             any::rmarkdown
 
       - name: Test prospective round and transfer invariants
-        run: Rscript --vanilla scripts/rounds/test.R
+        # setup-r-dependencies installs to the active renv library.
+        run: R_LIBS="$R_LIB_FOR_PAK" Rscript --vanilla scripts/rounds/test.R
 
       - uses: r-lib/actions/check-r-package@v2
         with:
