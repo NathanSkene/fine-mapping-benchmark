@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#PBS -N fm-native
+#PBS -l select=1:ncpus=12:mem=96gb
+#PBS -l walltime=72:00:00
+#PBS -j oe
+set -eo pipefail
+umask 077
+source /usr/share/lmod/lmod/init/bash
+export MODULEPATH=/rds/general/apps/modules/modulegroups:/rds/easybuild/noarch/apps/modules/all:/etc/modulefiles:/usr/share/modulefiles
+module purge 2>/dev/null || true
+module load tools/prod R/4.5.2-gfbf-2025b
+set -u
+cd "${PBS_O_WORKDIR:?}"
+base=$PWD
+source "$base/environment.sh"
+export INPUT="$base/public" POLYFUN="$base/polyfun" FM_FB="$base/functional-beatrice"
+export AUDIT="$base/audit_manifest.py" THREADS=8 STRIDE=${STRIDE:-1} SMOKE=${SMOKE:-0}
+id="${TRAIT:?}-${SEED:?}-${CONTROL:?}-$STRIDE-$SMOKE"
+[[ "$id" =~ ^(ERAP2|sparse|enriched|diffuse|null)-[0-9]+-(observed|shuffled)-[1-9][0-9]*-[01]$ ]]
+mkdir "$base/$id"
+out="$base/$id"
+work="${SCRATCH:?}/$id"
+mkdir "$work"
+cd "$work"
+printf '%s\n' "$PBS_JOBID" "$work" >"$out/identity"
+archive() {
+    local code=$?
+    set +e
+    for file in logs results "assessor/$TRAIT-$SEED/release.json" "assessor/$TRAIT-$SEED/registration.json" assessor/coverage.json; do
+        if [[ -e "$file" ]]; then cp -r "$file" "$out/" || code=1; fi
+    done
+    printf '%s\n' "$code" > "$out/exit"
+    exit "$code"
+}
+trap archive EXIT
+bash "$base/genome/run.sh" "$TRAIT" "$SEED" "$CONTROL"

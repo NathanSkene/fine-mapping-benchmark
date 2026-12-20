@@ -11,17 +11,9 @@
 # benchmark, NOT as a reflection of SBayesRC's real-world performance on
 # actual GWAS-scale data.
 #
-# Why an in-R reimplementation instead of the upstream R package
-# -------------------------------------------------------------
-# The upstream (zhilizheng/SBayesRC) requires a pre-eigen-decomposed
-# genome-wide LD folder + an annotation file both tied to a specific ~7M-SNP
-# reference panel. Repurposing that machinery for our per-region 40-1000-SNP
-# simulated LD blocks is significantly harder than reimplementing the
-# algorithm - and would produce something that behaves less faithfully.
-# So we reimplement the algorithm here, close to how it is described in
-# Zheng et al. (Nat Genet 2024), tailored to the summary-statistic + block-LD
-# setting the rest of this package produces.
-#
+# This historical approximation remains available for sensitivity checks.
+# The native genome-wide track runs upstream GCTB (docs/native-genome.md).
+
 # Model
 # -----
 # For each region i, effect sizes beta_{i,j} follow a spike + K-normal-slabs
@@ -61,14 +53,10 @@
 #
 # Gibbs sweep
 # -----------
-#   1. For each region i, several sweeps over its SNPs, updating (comp_j,
-#      beta_j) jointly from the mixture posterior.
-#   2. Every gamma_update_every iterations, pool the current comp_{i,j}
-#      assignments across all regions and refit (alpha, gamma) via a
-#      multinomial logistic regression on A - this is the shared prior
-#      update, and is where cross-region information flows.
-#   3. Repeat, discarding burn-in samples, then estimate PIP_{i,j} as the
-#      posterior probability comp_{i,j} > 0.
+#   1. Run short, annotation-blind pilots at the initial sparse prior.
+#   2. Fit the annotation model once on the pooled component proxies.
+#   3. Run each region with those coefficients fixed. Only standalone
+#      annotated calls without a pooled fit use local annotation updates.
 # =============================================================================
 
 
@@ -314,11 +302,10 @@ run_sbayesrc_region <- function(region_geno, region_pheno,
 
 #' Fit a pooled annotation regression for sbayesrc across the scenario
 #'
-#' Runs a short-burn Gibbs on every region with region-local annotation
-#' refits, pools the resulting per-SNP component assignments across all
-#' regions, and does one final multinomial regression on the pooled data to
-#' obtain the shared \code{(alpha, gamma)} - i.e., the annotation-to-prior
-#' mapping learned genome-wide-style from the whole scenario.
+#' Runs an annotation-blind Gibbs pilot at the initial sparse prior in each
+#' region. Fits the shared \code{(alpha, gamma)} by multinomial regression of
+#' the pooled component proxies on the annotations. The local refit interval
+#' \code{gamma_update_every} has no effect on this pilot.
 #'
 #' Downstream calls (per region) use those shared coefficients as
 #' \code{pooled_gamma}, so each region's Gibbs skips the per-region
@@ -345,7 +332,6 @@ run_sbayesrc_scenario_setup <- function(genotypes, regions, user_args) {
   sigma2_scale       <- user_args$sigma2_scale %||% c(0.05, 0.005, 5e-4, 5e-5)
   pilot_iter         <- user_args$scenario_pilot_iter %||% 100L
   pilot_burn         <- user_args$scenario_pilot_burn %||% 40L
-  gamma_update_every <- user_args$gamma_update_every  %||% 10L
   K <- length(sigma2_scale)
 
   # Validate that every region has an annotation matrix of consistent width
@@ -364,18 +350,18 @@ run_sbayesrc_scenario_setup <- function(genotypes, regions, user_args) {
   # will pool over. We do NOT need the full posterior - just enough for a
   # reasonable pooled fit.
   for (i in seq_len(n_regions)) {
-    A_i <- A_list[[i]]
     z_i <- regions[[i]]$z
-    if (is.null(z_i) || length(z_i) != nrow(A_i)) return(list())
+    if (is.null(z_i) || length(z_i) != nrow(A_list[[i]])) return(list())
     LD_i <- genotypes[[i]]$LD
     n_i  <- genotypes[[i]]$n
     if (is.null(LD_i) || is.null(n_i)) return(list())
 
+    # Reusing local annotation fits here imports the single-region feedback
+    # problem into the pooled labels. Reserve annotations for the pooled fit.
     pilot <- tryCatch(
       run_sbayesrc(
-        z = z_i, LD = LD_i, n = n_i, annotations = A_i,
-        sigma2_scale = sigma2_scale, n_iter = pilot_iter, burn_in = pilot_burn,
-        gamma_update_every = gamma_update_every, pooled_gamma = NULL
+        z = z_i, LD = LD_i, n = n_i, annotations = NULL,
+        sigma2_scale = sigma2_scale, n_iter = pilot_iter, burn_in = pilot_burn
       ),
       error = function(e) NULL
     )

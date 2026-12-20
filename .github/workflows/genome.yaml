@@ -1,0 +1,15 @@
+name: genome
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==1.26.4 pandas==2.2.3 scipy==1.13.1
+      - run: python scripts/genome/test.py
+      - run: for f in scripts/genome/*.sh scripts/genome/*.pbs; do bash -n "$f"; done

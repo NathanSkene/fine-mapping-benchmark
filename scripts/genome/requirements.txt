@@ -1,0 +1,17 @@
+# PolyFun 8b17b4ec87fde11f8d216c049c08d1420cd25de6 under CPython 3.12
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.13.1
+scikit-learn==1.5.1
+pyarrow==17.0.0
+bitarray==2.9.3
+tqdm==4.67.1
+networkx==3.4.2
+packaging==24.2
+statsmodels==0.14.4
+joblib==1.4.2
+pandas-plink==2.3.2
+setuptools==75.8.0
+dask[array]==2024.11.2
+xarray==2024.11.0
+zarr==2.18.7
