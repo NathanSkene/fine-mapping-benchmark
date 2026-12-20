@@ -9,6 +9,18 @@ simulated genetic data. Supports 13 methods, flexible simulation parameters,
 automatic evaluation (AUPRC, credible set metrics, PIP calibration), and
 multi-page PDF plots with stratified results.
 
+## Prospective assessment
+
+For new comparisons use the [round protocol](docs/prospective-rounds.md).
+It separates within-locus recovery, genome-wide ranking, annotation ablations,
+calibration, failures and out-of-sample prediction. The legacy evaluator below
+uses method-specific successful fits and a threshold grid. Do not use its
+pooled AUPRC to declare a winner.
+
+```sh
+Rscript --vanilla scripts/rounds/test.R
+```
+
 ## Requirements
 
 - R >= 4.1.0

@@ -1,0 +1,166 @@
+# Prospective assessment of fine-mapping methods
+
+## The questions
+
+1. Which variants should we follow up at a particular locus? Give each regional
+   method only that block. Report per-locus exact average precision (AP), top-one
+   hits, availability and false calls, including null loci. Use the discovery
+   flag for a separate selected-loci analysis. Show local and global methods
+   side by side on identical loci, labelling the extra information.
+2. Where should a genome-wide follow-up budget go? Fit all blocks of **one
+   shared phenotype**, including subthreshold and null blocks. Compare global AP
+   and recovery for a fixed total budget of one variant per block on average.
+   Report Brier score, log loss (floor 1e-15), reliability bins and the false
+   discovery proportion and recall at PIP >= 0.9. Sum counts before taking a
+   pooled ratio. No calls means undefined precision. A null trait can still
+   produce false calls.
+3. Do annotations help? Compare each functional fit with its own within-block
+   row shuffle (all columns together), and with the plain version where
+   supported. The simple cross-fit control learns the first mark on other
+   chromosomes and plugs it into SuSiE. This control knows the candidate mark.
+   Test irrelevant, informative, effect-size-only and alternating enrichment,
+   diffuse background, finite reference LD and masked causal variants. The truth
+   event is sparse membership. A diffuse effect contributes to prediction but
+   does not earn a sparse hit. Check each method's PIP definition before
+   interpreting calibration. The SBayesRC reproduction counts every nonzero
+   component. Keep that distinction visible for diffuse traits.
+4. Does the signed signal transfer? Evaluate frozen scores separately in
+   matched and shifted groups. A proxy in LD can predict well while missing the
+   cause. Conversely, recovering a causal variant does not guarantee the right
+   effect size. There is no composite rank.
+
+## Development run
+
+Run from this fork's root with the package's pinned susieR, digest and R >= 4.1.
+If using renv, first export the project library so the vanilla R process
+can find it with `export R_LIBS="$(Rscript -e 'cat(.libPaths()[1])')"`.
+Use a new directory for every round. The seed is public for this rehearsal.
+
+```sh
+runner=scripts/rounds/run.R
+root=results/rehearsal
+Rscript --vanilla "$runner" generate "$root" 120936 6
+Rscript --vanilla "$runner" predict "$root"
+Rscript --vanilla "$runner" freeze "$root"
+Rscript --vanilla "$runner" assess "$root" "$(cat "$root/commitment")" "$(cat "$root/receipts")" results/rehearsal-scores
+```
+
+The standard grid uses 22 simulated blocks, 32 variants per block before
+masking, 1,500 discovery and 400 people per target. Six independent traits per
+mechanism are useful for checking plumbing. Increase the number using a
+precision calculation on independent development panels before inference.
+Synthetic LD comes from two correlated Bernoulli haplotypes per person. The
+shift changes frequencies and correlation strength. No synthetic group is
+a human ancestry. All groups use the discovery mean and SD.
+
+For the small extended adapter run use `generate "$root" 841022 1 extended`
+with a fresh root. This uses eight blocks of 64, 1,500 discovery and 600 per
+target in three mechanisms. Install Ckmeans.1d.dp and point FM_R at the R/
+directory of [Lucas's benchmark revision](https://github.com/lucassiu14/fine-mapping-benchmark/tree/71b3f493435632c76ca3e2b2f21c5a654c93418c).
+The two file hashes are checked. Point FM_FB at a clean checkout of
+[Functional BEATRICE](https://github.com/lucassiu14/functional-beatrice/tree/d03b7642b44c99eee1f3f2d0eb5e7b217cfb814e)
+and FM_PYTHON at its Python interpreter. The joint runner uses upstream CLI
+defaults with a fixed seed on CPU. SBayesRC and PolyFun are **R reproductions**.
+Neither qualifies as a verified run of the authors' software. The latter
+treats each block as a chromosome, so this adapter rejects repeated chromosomes.
+A failed joint model loses its submission. A local PolyFun failure after prior estimation loses only that block for regional scoring. Inspect
+stderr and the runtime files for cause and elapsed seconds.
+
+For a real-LD rehearsal, supply GRCh37 1000 Genomes Phase 3 v5b VCFs as
+1.vcf.gz through 22.vcf.gz and the matching integrated_call_samples_v3.20130502.ALL.panel
+as samples.tsv. For each chromosome extract bases 30000001–30200000 inclusive
+from the [IGSR release](https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/)
+with tabix -h, then bcftools view -m2 -M2 -v snps -q .05:minor -Oz.
+In a fresh R session run the following and continue at predict.
+
+```r
+source("scripts/rounds/reference.R")
+set.seed(77209)
+panel <- reference_panel("path/to/windows")
+release("results/reference", list(panel), extended)
+```
+
+This draws 64 common SNPs per chromosome, fits synthetic effects and annotations,
+and holds out 150 EUR and 150 EAS panel participants from the 350 EUR discovery
+participants. These are panel labels. This checks real genotype correlations in
+22 windows, without establishing kinship independence or real disease transfer.
+
+## Running a blind round
+
+Use independent designers, data custodians and assessors. Register hashed method
+versions, compute and tuning limits, allowed inputs, failures, targets, primary
+comparisons and a deadline before opening any holdout. Separate published
+defaults, equal-budget tuning and author-submitted pipelines. Give teams the
+same development resource. Require author validation on a common fixture before
+calling a comparator native. No test feedback, tuning on target phenotypes or
+moving a failed endpoint. Repeat on fresh populations, regions and traits next
+round. Publish the full change log, including regressions.
+
+Register entries with register() before release(). Retain the returned
+commitment independently. Run predictors in separate workspaces with only
+their assigned public view mounted, no assessor files, no other submissions
+and no network. For locus-only participants supply one block at a time through
+a trusted runner. The local harness enforces argument shape, not OS isolation.
+Use opaque team codes. Files in public/ contain a list of blocks with chr, id,
+n, signed marginal t in z, aligned correlation LD, n_ld, in_sample and optional A.
+IDs are chromosome:position:reference:effect. Simulated positions are indices.
+The full input fingerprint is sha(B) from panel.R.
+
+External participants return CSV only at inbox/ENTRY/TASK.VIEW.csv with header
+id,pip,beta,input. Include a row per ID, finite probabilities in [0,1],
+optional signed standardized posterior mean effects (all NA if absent) and
+the assigned input fingerprint on every row. Reordering is allowed. A duplicate,
+unknown ID, mixed missing beta or bad fingerprint invalidates the submission.
+Missing or incomplete blocks get zero operational hits. Probability scores and
+prediction require complete panels, with macro AP conditional on usable loci.
+Freeze the submission directory read-only at deadline, record the receipts hash
+externally, then pass the two independently recorded hashes to assess.
+Archive the scorer commit, environments, logs and results. Hashes detect drift.
+They cannot establish independent custody, absence of prior exposure or equal
+compute. Local rehearsals are open development runs.
+
+## Assessment tables and independent target cohorts
+
+Read overall.csv first including status. regions.csv retains each expected
+block. calibration.csv contains counts, summed probability and true count.
+prs.csv contains complete fits only. Native uses signed effects. Equal-budget
+and high-confidence policies apply an identical block ridge refit to selected
+variants with a fixed penalty 0.1 on the LD scale. Ridge-all is a common baseline.
+A fixed random tie break applies to PRS. Budget recall integrates over ties.
+Skill is one minus the ratio of residual sums of squares to the frozen baseline.
+Negative is worse. Also report signed correlation, squared correlation, bias,
+MSE and calibration slope. A constant score has undefined correlation.
+
+contrasts.csv gives paired differences (first minus second) with descriptive
+95% bootstrap intervals over independent panels for each mechanism. At least
+five observed pairs are required for an interval. Always show paired and
+registered counts. The comparisons are exploratory, without multiplicity
+adjustment. Reused people or LD panels require clustered inference at the
+independent cohort or family level.
+
+For measured quantitative outcomes source score.R then transfer.R inside the
+approved environment. transfer() accepts discovery and tuning lists of id and
+family, named target lists with the same fields plus named residual y and X
+(block matrices on the discovery scale, rows named by participant and columns by
+allele ID), and a variant-by-method signed weights matrix. Instead of X, supply
+blocks with file and sha256 columns to stream RDS matrices. Check scale, alignment,
+frozen discovery-only baseline and common pseudonyms before recording the
+approval fields in transfer.R. Use an empty character vector for each tuning
+field if unused. Review exact GWAS releases, restricted components, sample
+overlap, phenotype definitions, chromosome coverage and input hashes in an
+audited release ledger. The declarations record human checks. They cannot
+establish consent or detect aliases. Never upload target data to a public
+runner. Real outcomes have no inferred causal labels. A case-control challenge
+needs separately specified ascertainment and scoring.
+
+## Why maintain separate tracks?
+
+The [iteration log](autoresearch/iteration-004.md) records a focal method
+configuration selected from 962 trials. It also documents the cost of invoking
+a joint estimator at individual loci. Later [comparator repairs](https://github.com/lucassiu14/fine-mapping-benchmark/pull/56)
+and [per-region exact AP](https://github.com/lucassiu14/fine-mapping-benchmark/blob/71b3f493435632c76ca3e2b2f21c5a654c93418c/R/evaluate_per_region.R)
+are valuable improvements. They leave the independent evaluation question open.
+See [Wu et al.](https://www.nature.com/articles/s41588-026-02549-3) for
+genome-wide analysis and cross-ancestry prediction, [Cui et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC11056999/)
+for diffuse-effect stress tests, and [CASP](https://predictioncenter.org/)
+for the independent assessment model.

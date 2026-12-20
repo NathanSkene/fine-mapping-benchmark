@@ -78,6 +78,7 @@
 #'
 #' @param pip Numeric vector of PIPs for one fit.
 #' @param is_causal Logical vector, same length.
+#' @param S Number of causal variants for the follow-up budget.
 #' @param alpha Cumulative-mass targets for the uniform credible sets.
 #' @return Named list of scalars.
 .rank_set_metrics <- function(pip, is_causal, alpha = c(0.5, 0.95),
@@ -189,6 +190,9 @@
 #'
 #' Zero for an abstainer by construction, which is honest - neither rewarded nor
 #' punished, unlike raw FDR where selecting nothing wins every comparison.
+#' @param fp Observed false positives.
+#' @param nsel Number selected.
+#' @param sum_pip_sel Sum of selected probabilities.
 .honesty <- function(fp, nsel, sum_pip_sel) {
   exp_fp <- nsel - sum_pip_sel
   list(exp_fp = exp_fp,

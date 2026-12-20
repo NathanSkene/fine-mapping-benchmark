@@ -205,10 +205,22 @@
 
 
 # --- public scenario-setup hooks (looked up by name in run_methods) ----------
+#' Joint Functional BEATRICE setup and region wrappers
+#'
+#' The setup hook trains across regions using a linear (pooled) or LassoNet
+#' (xregion) prior. The region hook reads the cached fit or falls back to a
+#' regional fit. Inspect joint_fallback before interpreting results.
+#' @param genotypes,regions Aligned genotype and phenotype records.
+#' @param user_args Arguments for the joint trainer.
+#' @param region_geno,region_pheno Genotype and phenotype for one region.
+#' @param ... Setup outputs and additional regional method arguments.
+#' @return A scenario cache or the corresponding per-region result.
+#' @rdname fb_joint_wrappers
 #' @export
 run_fb_pooled_scenario_setup <- function(genotypes, regions, user_args) {
   .fb_joint_scenario_setup(genotypes, regions, user_args, prior_head = "linear")
 }
+#' @rdname fb_joint_wrappers
 #' @export
 run_fb_xregion_scenario_setup <- function(genotypes, regions, user_args) {
   .fb_joint_scenario_setup(genotypes, regions, user_args, prior_head = "lassonet")
@@ -251,10 +263,12 @@ run_fb_xregion_scenario_setup <- function(genotypes, regions, user_args) {
   fb
 }
 
+#' @rdname fb_joint_wrappers
 #' @export
 run_fb_pooled_region <- function(region_geno, region_pheno, ...) {
   .fb_joint_region(region_geno, region_pheno, method_name = "fb_pooled", ...)
 }
+#' @rdname fb_joint_wrappers
 #' @export
 run_fb_xregion_region <- function(region_geno, region_pheno, ...) {
   .fb_joint_region(region_geno, region_pheno, method_name = "fb_xregion", ...)
