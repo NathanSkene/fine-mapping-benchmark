@@ -164,3 +164,10 @@ See [Wu et al.](https://www.nature.com/articles/s41588-026-02549-3) for
 genome-wide analysis and cross-ancestry prediction, [Cui et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC11056999/)
 for diffuse-effect stress tests, and [CASP](https://predictioncenter.org/)
 for the independent assessment model.
+
+## Native genome-wide runs
+
+The [native panel workflow](native-genome.md) fits GCTB, PolyFun with SuSiE,
+plain SuSiE and joint Functional BEATRICE. It adds real measured expression,
+an independent population holdout and paired annotation controls. Report the
+small local data runs as open development experiments.

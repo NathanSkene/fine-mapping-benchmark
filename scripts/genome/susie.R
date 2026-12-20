@@ -1,0 +1,53 @@
+# Hold the fine-mapper, LD, data and settings fixed. Only the prior changes.
+args <- commandArgs(TRUE)
+stopifnot(length(args) == 2, args[2] %in% c("susie", "polyfun"),
+          as.character(packageVersion("susieR")) == "0.15.57")
+set.seed(47)
+run <- args[1]
+scan <- read.delim(file.path(run, "scan.tsv"), stringsAsFactors = FALSE)
+stopifnot(!anyDuplicated(scan$SNP), identical(sort(unique(scan$CHR)), 1:22))
+output <- file.path(run, paste0(args[2], ".tsv"))
+stopifnot(!file.exists(output))
+failed <- integer()
+for (chr in 1:22) {
+  prefix <- paste0("discovery/ref.", chr)
+  sites <- read.delim(paste0(prefix, ".tsv"))
+  d <- scan[scan$CHR == chr, ]
+  keys <- c("SNP", "A1", "A2", "BP", "CHR", "N")
+  stopifnot(all(d[keys] == sites[keys]), length(unique(d$N)) == 1)
+  n <- d$N[1]
+  if (args[2] == "polyfun") {
+    p <- read.delim(file.path(run, paste0("pf.", chr, ".snpvar_constrained.gz")))
+    stopifnot(nrow(p) == nrow(d), !anyDuplicated(p$SNP))
+    p <- p[match(d$SNP, p$SNP), ]
+    stopifnot(all(d[keys] == p[keys]), all(is.finite(p$SNPVAR)), all(p$SNPVAR > 0))
+  }
+  con <- file(paste0(prefix, ".bed"), "rb")
+  stopifnot(identical(as.integer(readBin(con, "raw", 3)), c(108L, 27L, 1L)))
+  for (block in unique(sites$block)) {
+    i <- which(sites$block == block)
+    bytes <- as.integer(readBin(con, "raw", ceiling(n/4)*length(i)))
+    stopifnot(length(bytes) == ceiling(n/4)*length(i))
+    calls <- vapply(0:3, function(k) bitwAnd(3L, bitwShiftR(bytes, 2*k)), integer(length(bytes)))
+    x <- matrix(c(2, NA, 1, 0)[t(calls)+1], ncol=length(i))[seq_len(n), , drop=FALSE]
+    stopifnot(max(abs(colMeans(x)/2 - sites$freq[i])) < 1e-7)
+    prior <- if (args[2] == "polyfun") p$SNPVAR[i]/sum(p$SNPVAR[i]) else NULL
+    result <- tryCatch({
+      fit <- susieR::susie_rss(z = d$Z[i], R = cor(x), n = n, L = 10L,
+        prior_weights = prior, estimate_residual_variance = FALSE, max_iter = 200)
+      stopifnot(isTRUE(fit$converged))
+      data.frame(SNP=d$SNP[i], A1=d$A1[i], A2=d$A2[i], PIP=susieR::susie_get_pip(fit),
+                 A1Effect=susieR::susie_get_posterior_mean(fit)/sites$sd[i])
+    }, error = function(e) {
+      message("Block ", block, " failed. ", conditionMessage(e))
+      NULL
+    })
+    if (is.null(result)) failed <- c(failed, block) else {
+      write.table(result, output, append=file.exists(output), col.names=!file.exists(output),
+                  quote=FALSE, row.names=FALSE, sep="\t")
+    }
+  }
+  close(con)
+  message("Finished chromosome ", chr)
+}
+if (length(failed)) stop("Incomplete blocks ", paste(failed, collapse=", "))
