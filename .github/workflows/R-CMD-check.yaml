@@ -74,9 +74,13 @@ jobs:
             cran/sim1000G
             stephenslab/susieR@732181c662d118930e4381a5d6dc44c89ce2cea0
             any::rcmdcheck
+            any::digest
             any::testthat
             any::knitr
             any::rmarkdown
+
+      - name: Test prospective round and transfer invariants
+        run: Rscript --vanilla scripts/rounds/test.R
 
       - uses: r-lib/actions/check-r-package@v2
         with:
