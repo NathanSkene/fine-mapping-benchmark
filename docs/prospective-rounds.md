@@ -171,3 +171,13 @@ The [native panel workflow](native-genome.md) fits GCTB, PolyFun with SuSiE,
 plain SuSiE and joint Functional BEATRICE. It adds real measured expression,
 an independent population holdout and paired annotation controls. Report the
 small local data runs as open development experiments.
+
+## Legacy R sampler correction in round 5
+
+The previous pooled SBayesRC approximation used region-specific annotation
+refits to generate its pilot labels. This let the single-region instability
+propagate into the shared regression. The new pilot keeps the initial sparse
+prior fixed and learns annotations once across regions. The standalone
+single-region warning remains. Use the old revision to reproduce earlier
+results. Keep the two versions separate and use GCTB in the native track.
+See tests/testthat/test-sbayesrc-pilot.R for the independent null check.

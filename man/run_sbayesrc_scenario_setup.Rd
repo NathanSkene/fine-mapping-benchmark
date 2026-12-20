@@ -18,11 +18,10 @@ List with a single element \code{pooled_gamma} = list(alpha, gamma),
 or an empty list.
 }
 \description{
-Runs a short-burn Gibbs on every region with region-local annotation
-refits, pools the resulting per-SNP component assignments across all
-regions, and does one final multinomial regression on the pooled data to
-obtain the shared \code{(alpha, gamma)} - i.e., the annotation-to-prior
-mapping learned genome-wide-style from the whole scenario.
+Runs an annotation-blind Gibbs pilot at the initial sparse prior in each
+region. Fits the shared \code{(alpha, gamma)} by multinomial regression of
+the pooled component proxies on the annotations. The local refit interval
+\code{gamma_update_every} has no effect on this pilot.
 }
 \details{
 Downstream calls (per region) use those shared coefficients as

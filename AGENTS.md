@@ -12,3 +12,5 @@ shell and PBS files. Use fresh private run directories, verify the input
 release ledger on the analysis host and keep every failed arm visible.
 Never run a participant benchmark on public CI. Capture software hashes,
 sample counts, marker coverage, holdout policy and convergence diagnostics.
+For legacy pooled SBayesRC changes keep the null pilot check, the original
+signal and sparsity assertions and the distinction from native GCTB.
