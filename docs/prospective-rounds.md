@@ -181,3 +181,10 @@ prior fixed and learns annotations once across regions. The standalone
 single-region warning remains. Use the old revision to reproduce earlier
 results. Keep the two versions separate and use GCTB in the native track.
 See tests/testthat/test-sbayesrc-pilot.R for the independent null check.
+
+### Native genome-wide rounds
+
+[Native execution](native-genome.md) registers phenotype and optimiser seeds
+separately. Preserve historical and corrected FB as separate method versions.
+Report matched raw LD and the projected LD sensitivity separately. Reruns on
+already inspected targets are diagnostic. Reserve new outcomes for ranking.

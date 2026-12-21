@@ -1,4 +1,5 @@
 """Adversarial checks without participant data or external executables."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,13 +8,55 @@ import numpy as np
 import pandas as pd
 from scipy.stats import linregress
 
-from assess import align, mapping, metrics, ridge
+from assess import verify, align, mapping, metrics, ridge
 from freeze import complete
+from settings import block_ld, settings
 from shuffle import shuffle
 from prepare import overlap, pack, read_bed, regress, residual, split, unpack
 
 
 class Contracts(unittest.TestCase):
+    def test_method_registration(self):
+        self.assertEqual(settings({})['fb_seed'], 47)
+        self.assertNotEqual(settings({})['fb_revision'], settings({'FB_VERSION':'original'})['fb_revision'])
+        self.assertEqual(settings({'FB_SEED':'74'})['fb_seed'], 74)
+        for bad in [{'FB_VERSION':'latest'}, {'FB_SEED':'-1'}, {'BLOCK_LD':'auto'}]:
+            with self.assertRaises(ValueError):
+                settings(bad)
+
+    def test_registration_drift(self):
+        from freeze import METHODS
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)/'null-101'
+            run.mkdir()
+            config = settings({})
+            private = Path(tmp)
+            reg = dict(settings=config, methods=METHODS, trait=str(Path(tmp)/'null'),
+                       seed=101, inputs={}, assessor={})
+            (private/'registration.json').write_text(json.dumps(reg))
+            (run/'settings.json').write_text(json.dumps(config))
+            (run/'block_ld.txt').write_text('raw\n')
+            verify(run, private)
+            (run/'block_ld.txt').write_text('projected\n')
+            with self.assertRaises(ValueError):
+                verify(run, private)
+            (run/'block_ld.txt').write_text('raw\n')
+            (run/'settings.json').write_text(json.dumps(settings({'FB_SEED':'3'})))
+            with self.assertRaises(ValueError):
+                verify(run, private)
+
+    def test_projection(self):
+        g = np.array([[0,0],[1,1],[1,0],[2,1],[1,2],[2,2]])
+        design = np.column_stack([np.ones(6), np.repeat([0,1], 3)])
+        q = np.linalg.qr(design)[0]
+        residuals = g - design @ np.linalg.lstsq(design, g, rcond=None)[0]
+        np.testing.assert_allclose(block_ld(g, q), np.corrcoef(residuals.T), atol=1e-9)
+        np.testing.assert_allclose(block_ld(g, None), np.corrcoef(g.T))
+        self.assertFalse(np.allclose(block_ld(g, q), block_ld(g, None)))
+        for bad in [q[:-1], q * 2, q[:,1:]]:
+            with self.assertRaises(ValueError):
+                block_ld(g, bad)
+
     def test_plink(self):
         # Hand-coded PLINK genotypes 00=hom A1, 01=missing, 10=het, 11=hom A2.
         raw = np.array([[0xe4, 0]], dtype='u1')

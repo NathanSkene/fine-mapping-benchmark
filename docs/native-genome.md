@@ -37,7 +37,7 @@ A prospective contest requires independent custody and fresh people.
   Centre indicators on discovery, set unseen population contrasts to zero,
   scale residuals with discovery SD and project the covariates out of the
   discovery genotype for the marginal test. N is the participant count.
-  The GWAS uses A1 dosage and two-sided t tests. All methods see the same
+  The GWAS uses A1 dosage and two-sided t tests. By default all methods see the same
   raw discovery LD. Covariate-adjusted GWAS and raw multi-population LD
   need not agree. Evaluate that limitation before extrapolating.
 * For synthetic traits, use the same people, with fresh Gaussian environmental
@@ -60,7 +60,10 @@ from zero-based half-open intervals. The shuffled arm jointly permutes the
 three gene indicators inside blocks after generating truth. Keep MAF intact.
 
 * [GCTB 2.5.5](https://gctbhub.cloud.edu.au/software/gctb/) creates its own
-  block LD and eigen files. Run both `--sbayes RC` and `--gwfm RC` on
+  block LD and eigen files. The block builder is run serially because
+  multiple threads can write to shared vectors in this release. Check
+  each marker and allele against the BIM before eigen decomposition.
+  The eigen and fitting stages can still use multiple threads. Run both `--sbayes RC` and `--gwfm RC` on
   discovery data. Use upstream defaults, including tuning, and seed 47.
   SMOKE=1 overrides the chain length to 200 with 100 burn-in. Never rank
   these short chains. Inspect parameter and SNP R-hat, fit warnings, boundary
@@ -75,9 +78,33 @@ three gene indicators inside blocks after generating truth. Keep MAF intact.
   The two-stage implementation uses the current R interface, avoiding the
   older finemapper.py dependency on susieR 0.11.92. Small N can make annotation
   heritability very unstable. No fallback to uniform prior on failure.
-* [Functional BEATRICE](https://github.com/lucassiu14/functional-beatrice/tree/d03b7642b44c99eee1f3f2d0eb5e7b217cfb814e)
-  runs the joint manifest CLI at its pinned defaults. Its output includes
-  probabilities only. The absolute marginal Z comparator is a ranking only.
+* [Functional BEATRICE](https://github.com/NathanSkene/functional-beatrice/tree/f465b558ab2fb682ac4619e555da8ddbb94675ee)
+  now defaults to the fitted-prior correction. It evaluates the same
+  final prior for all configurations, includes every singleton and exports
+  the marginal probabilities before conditional search. This remains a
+  truncated approximation. The historical replay uses the original code
+  at d03b7642b44c99eee1f3f2d0eb5e7b217cfb814e. Use separate campaign bases
+  and checkouts. The absolute marginal Z comparator provides a ranking only.
+
+### Independent null checks
+
+Freeze the phenotype seed (SEED), optimiser seed (FB_SEED, default 47),
+FB_VERSION (fitted or original) and BLOCK_LD (raw or projected) for each
+cell. Vary one factor at a time. Pair versions on identical scan and
+annotation hashes. Preserve every unscored run. Report the number of
+variants with PIP at least 0.90, total PIP, Brier score and recovery on
+simulations with known signals. A null phenotype has no defined AP.
+Do not count repeated optimisations of one scan as independent phenotypes.
+
+With BLOCK_LD=projected, the two SuSiE fits and Functional BEATRICE use
+correlations of discovery genotypes after removing the fitted covariate
+space. No outcome or test participant enters that basis. SuSiE coefficients
+are rescaled with residual genotype SD. N remains the discovery headcount.
+The native GCTB BED input and PolyFun LD score stage still use raw genotypes.
+Interpret this as a within-method sensitivity check. It is not a matched
+LD comparison across all methods. Use raw for the common-input track.
+The settings, input hashes and private assessor files must be generated
+before fitting. PBS cell names include the mode, version and optimiser seed.
 
 ## Assessing the results
 
@@ -116,8 +143,8 @@ cp -R /path/to/benchmark/scripts/genome ./genome
 python genome/fetch.py public
 git clone https://github.com/omerwe/polyfun.git polyfun
 git -C polyfun checkout 8b17b4ec87fde11f8d216c049c08d1420cd25de6
-git clone https://github.com/lucassiu14/functional-beatrice.git functional-beatrice
-git -C functional-beatrice checkout d03b7642b44c99eee1f3f2d0eb5e7b217cfb814e
+git clone https://github.com/NathanSkene/functional-beatrice.git functional-beatrice
+git -C functional-beatrice checkout f465b558ab2fb682ac4619e555da8ddbb94675ee
 ```
 
 Use the Linux GCTB executable whose SHA-256 is enforced in gctb.sh. Provision a
@@ -132,6 +159,14 @@ any retry. Each cell requires a fresh directory. One example pair follows.
 ```sh
 qsub -v TRAIT=ERAP2,SEED=47,CONTROL=observed,STRIDE=1,SMOKE=0 genome/cx3.pbs
 qsub -v TRAIT=ERAP2,SEED=47,CONTROL=shuffled,STRIDE=1,SMOKE=0 genome/cx3.pbs
+```
+
+For example, repeat five null phenotypes at a fixed optimiser seed.
+
+```sh
+for seed in 101 102 103 104 105; do
+  qsub -v TRAIT=null,SEED=$seed,CONTROL=observed,STRIDE=40,SMOKE=1,FB_SEED=47,FB_VERSION=fitted,BLOCK_LD=raw genome/cx3.pbs
+done
 ```
 
 Other TRAIT values are sparse, enriched, diffuse and null. Use the same seed

@@ -14,3 +14,7 @@ Never run a participant benchmark on public CI. Capture software hashes,
 sample counts, marker coverage, holdout policy and convergence diagnostics.
 For legacy pooled SBayesRC changes keep the null pilot check, the original
 signal and sparsity assertions and the distinction from native GCTB.
+
+For native runs keep the registered FB commit, optimiser seed and block LD mode
+with each result. Use one thread in the stock GCTB 2.5.5 block builder. Check
+serial marker and allele order before running the eigen and inference stages.

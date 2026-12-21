@@ -3,6 +3,14 @@ args <- commandArgs(TRUE)
 stopifnot(length(args) == 2, args[2] %in% c("susie", "polyfun"),
           as.character(packageVersion("susieR")) == "0.15.57")
 set.seed(47)
+mode <- readLines(file.path(args[1], "block_ld.txt"), warn = FALSE)
+stopifnot(identical(mode, Sys.getenv("BLOCK_LD", "raw")))
+stopifnot(mode %in% c("raw", "projected"))
+if (mode == "projected") {
+  q <- as.matrix(read.delim("discovery/q.tsv", header = FALSE))
+  stopifnot(max(abs(crossprod(q) - diag(ncol(q)))) < 1e-8,
+            max(abs(q %*% colSums(q) - 1)) < 1e-8)
+}
 run <- args[1]
 scan <- read.delim(file.path(run, "scan.tsv"), stringsAsFactors = FALSE)
 stopifnot(!anyDuplicated(scan$SNP), identical(sort(unique(scan$CHR)), 1:22))
@@ -31,13 +39,20 @@ for (chr in 1:22) {
     calls <- vapply(0:3, function(k) bitwAnd(3L, bitwShiftR(bytes, 2*k)), integer(length(bytes)))
     x <- matrix(c(2, NA, 1, 0)[t(calls)+1], ncol=length(i))[seq_len(n), , drop=FALSE]
     stopifnot(max(abs(colMeans(x)/2 - sites$freq[i])) < 1e-7)
+    scale <- sites$sd[i]
+    if (mode == "projected") {
+      stopifnot(nrow(q) == n)
+      x <- x - q %*% crossprod(q, x)
+      scale <- apply(x, 2, sd)
+      stopifnot(all(is.finite(scale)), all(scale > 1e-9))
+    }
     prior <- if (args[2] == "polyfun") p$SNPVAR[i]/sum(p$SNPVAR[i]) else NULL
     result <- tryCatch({
       fit <- susieR::susie_rss(z = d$Z[i], R = cor(x), n = n, L = 10L,
         prior_weights = prior, estimate_residual_variance = FALSE, max_iter = 200)
       stopifnot(isTRUE(fit$converged))
       data.frame(SNP=d$SNP[i], A1=d$A1[i], A2=d$A2[i], PIP=susieR::susie_get_pip(fit),
-                 A1Effect=susieR::susie_get_posterior_mean(fit)/sites$sd[i])
+                 A1Effect=susieR::susie_get_posterior_mean(fit)/scale)
     }, error = function(e) {
       message("Block ", block, " failed. ", conditionMessage(e))
       NULL
