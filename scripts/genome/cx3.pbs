@@ -17,6 +17,10 @@ export INPUT="$base/public" POLYFUN="$base/polyfun" FM_FB="$base/functional-beat
 export AUDIT="$base/audit_manifest.py" THREADS=8 STRIDE=${STRIDE:-1} SMOKE=${SMOKE:-0}
 id="${TRAIT:?}-${SEED:?}-${CONTROL:?}-$STRIDE-$SMOKE"
 [[ "$id" =~ ^(ERAP2|sparse|enriched|diffuse|null)-[0-9]+-(observed|shuffled)-[1-9][0-9]*-[01]$ ]]
+export BLOCK_LD=${BLOCK_LD:-raw} FB_VERSION=${FB_VERSION:-fitted} FB_SEED=${FB_SEED:-47}
+[[ "$BLOCK_LD" =~ ^(projected|raw)$ && "$FB_VERSION" =~ ^(original|fitted)$ &&
+   "$FB_SEED" =~ ^[0-9]+$ ]]
+id="$id-$BLOCK_LD-$FB_VERSION-$FB_SEED"
 mkdir "$base/$id"
 out="$base/$id"
 work="${SCRATCH:?}/$id"

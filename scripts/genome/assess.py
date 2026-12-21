@@ -31,6 +31,11 @@ def import_method(run, name, scan):
         exit_file = Path('logs')/(name+'.exit')
         require(exit_file.is_file() and exit_file.read_text().strip() == '0',
                 name+' process did not complete')
+    if name == 'fb':
+        reg = json.loads((Path('assessor')/run/'registration.json').read_text())
+        if 'settings' in reg:
+            require(json.loads((run/'fb-settings.json').read_text()) == reg['settings'],
+                    'FB settings mismatch')
     if name == 'marginal':
         return abs(scan.Z.to_numpy()), None, {}
     diagnostic = {}
@@ -94,6 +99,11 @@ def mapping(truth, scores, blocks, probability):
 def verify(run, private):
     reg = json.loads((private/'registration.json').read_text())
     require(reg['methods'] == METHODS and str(run) == f"{reg['trait']}-{reg['seed']}", 'registration')
+    if 'settings' in reg:
+        config = json.loads((run/'settings.json').read_text())
+        require(config == reg['settings'] and
+                (run/'block_ld.txt').read_text().strip() == config['block_ld'],
+                'method registration drift')
     for part in ['inputs','assessor']:
         for path, value in reg[part].items():
             require(digest(path) == value, 'drift: '+path)
@@ -133,7 +143,7 @@ def assess(run, destination):
         if w is not None:
             native[name, 'native'] = w
     receipts = {p.name: digest(p) for p in run.iterdir() if p.is_file() and
-                p.suffix in ['.tsv','.snpRes','.parRes']}
+                p.suffix in ['.tsv','.snpRes','.parRes','.json']}
     (destination/'receipts.json').write_text(json.dumps(receipts, indent=2))
     pd.DataFrame(status).to_csv(destination/'status.csv', index=False)
     if fm:

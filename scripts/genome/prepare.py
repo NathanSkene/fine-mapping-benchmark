@@ -167,6 +167,8 @@ def prepare(root, stride):
     Path('discovery').mkdir()
     Path('assessor').mkdir(mode=0o700)
     meta.assign(residual=y).to_csv('assessor/participants.tsv', sep='\t')
+    # Discovery-only orthonormal basis, with no phenotypes or target rows.
+    np.savetxt('discovery/q.tsv', q, delimiter='\t')
     np.savez('assessor/design.npz', design=design, coef=coef, scale=scale, q=q)
     bim = pd.read_csv(root/(BED+'.bim'), sep=r'\s+', header=None,
                       names=['CHR', 'SNP', 'cm', 'BP', 'A1', 'A2'])

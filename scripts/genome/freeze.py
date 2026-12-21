@@ -7,6 +7,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from settings import settings
 from prepare import (SITE, FEATURES, SOURCE, digest, read_bed, regress, require,
                      residual, unpack)
 
@@ -124,10 +125,13 @@ def freeze(trait, seed, control="observed"):
     sites[['SNP']+FEATURES].rename(columns={'base':'Intercept'}).to_csv(
         run/'annot', sep='\t', index=False)
     (private/'release.json').write_text(json.dumps(ledger(trait, seed, sample, sites, [ma, txt]), indent=2))
-    inputs = [ma, txt, run/'annot', Path('discovery/blocks'), *sorted(Path('discovery').glob('ref.*')),
+    (run/'settings.json').write_text(json.dumps(settings(), indent=2))
+    (run/'block_ld.txt').write_text(settings()['block_ld'] + '\n')
+    inputs = [ma, txt, run/'settings.json', run/'block_ld.txt', run/'annot',
+              Path('discovery/blocks'), Path('discovery/q.tsv'), *sorted(Path('discovery').glob('ref.*')),
               *sorted(Path('discovery').glob('all.*'))]
     (private/'registration.json').write_text(json.dumps(dict(
-        methods=METHODS, seed=seed, trait=trait, control=control, inputs={str(p):digest(p) for p in inputs},
+        methods=METHODS, settings=settings(), seed=seed, trait=trait, control=control, inputs={str(p):digest(p) for p in inputs},
         assessor={str(p):digest(p) for p in [*sorted(private.glob('*.npy')),
                   Path('assessor/participants.tsv'), Path('assessor/design.npz'), *sorted(Path('assessor').glob('target.*.npy'))]}), indent=2))
 
