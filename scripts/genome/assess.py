@@ -109,7 +109,24 @@ def verify(run, private):
             require(digest(path) == value, 'drift: '+path)
 
 
-def assess(run, destination):
+def calibration(truth, scores):
+    """Separate abstention, errors, recovery and claimed errors at fixed thresholds."""
+    out = {}
+    for threshold in (.90, .95):
+        suffix = str(round(100*threshold))
+        keep = scores >= threshold
+        calls = int(keep.sum())
+        n_true = int(truth[keep].sum())
+        out['calls_'+suffix] = calls
+        out['true_'+suffix] = n_true
+        out['false_'+suffix] = calls - n_true
+        out['expected_false_'+suffix] = float((1-scores[keep]).sum())
+        out['fdp_'+suffix] = (calls-n_true)/calls if calls else np.nan
+        out['recall_'+suffix] = n_true/truth.sum() if truth.any() else np.nan
+    return out
+
+
+def assess(run, destination, candidate=None):
     private = Path('assessor')/run
     verify(run, private)
     destination.mkdir()
@@ -128,22 +145,38 @@ def assess(run, destination):
     ties = np.random.default_rng(872).random(len(scan))
     truth = np.load(private/'truth.npy') if (private/'truth.npy').exists() else None
     blocks = np.concatenate([load_chr(c).block for c in range(1, 23)])
-    for name in METHODS:
+    extras = ()
+    if candidate is not None:
+        from sparse_genome import ARMS, load_scores
+        extras = ARMS
+        predictions = load_scores(run, candidate, scan)
+    for name in [*METHODS, *extras]:
         try:
-            p, w, diagnostics = import_method(run, name, scan)
+            if name in extras:
+                p, w, diagnostics = predictions[name].to_numpy(), None, {}
+            else:
+                p, w, diagnostics = import_method(run, name, scan)
         except (OSError, ValueError, AttributeError, KeyError, TypeError) as ex:
             status.append(dict(method=name, status='unscored', reason=str(ex)))
             continue
         status.append(dict(method=name, status='complete', **diagnostics))
-        if truth is not None:
-            fm.append(dict(method=name, **mapping(truth, p, blocks, name != 'marginal')))
         order = np.lexsort((ties, -p))
+        if truth is not None:
+            probability = name != 'marginal'
+            row = dict(method=name, **mapping(truth, p, blocks, probability))
+            if probability:
+                row.update(calibration(truth, p))
+            for k in BUDGETS:
+                row['hits_at_'+str(k)] = int(truth[order[:k]].sum())
+            fm.append(row)
         for k in BUDGETS:
             selections[name, 'ridge'+str(k)] = np.sort(order[:k])
         if w is not None:
             native[name, 'native'] = w
     receipts = {p.name: digest(p) for p in run.iterdir() if p.is_file() and
                 p.suffix in ['.tsv','.snpRes','.parRes','.json']}
+    if candidate is not None:
+        receipts['candidate_receipt'] = digest(candidate/'receipt.json')
     (destination/'receipts.json').write_text(json.dumps(receipts, indent=2))
     pd.DataFrame(status).to_csv(destination/'status.csv', index=False)
     if fm:
@@ -189,4 +222,6 @@ def assess(run, destination):
 
 
 if __name__ == '__main__':
-    sys.exit(0 if assess(Path(sys.argv[1]), Path(sys.argv[2])) else 2)
+    if len(sys.argv) not in (3, 4):
+        sys.exit('usage: assess.py RUN OUTPUT [CANDIDATE]')
+    sys.exit(0 if assess(*map(Path, sys.argv[1:])) else 2)
