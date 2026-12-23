@@ -18,3 +18,7 @@ signal and sparsity assertions and the distinction from native GCTB.
 For native runs keep the registered FB commit, optimiser seed and block LD mode
 with each result. Use one thread in the stock GCTB 2.5.5 block builder. Check
 serial marker and allele order before running the eigen and inference stages.
+For paired dense studies pin the reference and sparse posterior revisions.
+Preserve the original registration, record the discovery provenance of
+relative odds and verify the candidate receipt before scoring. Check both
+fixed-budget hits and false/true calls, retaining zero-call arms.

@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import linregress
 
-from assess import verify, align, mapping, metrics, ridge
+from sparse_genome import read_odds
+from assess import calibration, verify, align, mapping, metrics, ridge
 from freeze import complete
 from settings import block_ld, settings
 from shuffle import shuffle
@@ -16,6 +17,32 @@ from prepare import overlap, pack, read_bed, regress, residual, split, unpack
 
 
 class Contracts(unittest.TestCase):
+    def test_calibration(self):
+        y = np.array([True, True, False, False])
+        d = calibration(y, np.array([.95, .01, .90, .89]))
+        self.assertEqual(d['true_90'], 1)
+        self.assertEqual(d['false_90'], 1)
+        self.assertEqual(d['false_95'], 0)
+        self.assertEqual(d['recall_95'], .5)
+        self.assertAlmostEqual(d['expected_false_90'], .15)
+        self.assertAlmostEqual(d['fdp_90'], .5)
+        null = calibration(np.zeros(4, dtype=bool), np.zeros(4))
+        self.assertTrue(np.isnan(null['recall_90']))
+        self.assertTrue(np.isnan(null['fdp_90']))
+        self.assertEqual(null['calls_90'], 0)
+
+    def test_scale_and_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'odds'
+            ids = pd.Series(['v1', 'v2'])
+            p.write_text('variant_names\todds\nv1\t0.02\nv2\t0.08\n')
+            np.testing.assert_allclose(read_odds(p, ids), [.4, 1.6])
+            with self.assertRaises(ValueError):
+                read_odds(p, pd.Series(['v2', 'v1']))
+            p.write_text('variant_names\todds\nv1\t0\nv2\t0.08\n')
+            with self.assertRaises(ValueError):
+                read_odds(p, ids)
+
     def test_method_registration(self):
         self.assertEqual(settings({})['fb_seed'], 47)
         self.assertNotEqual(settings({})['fb_revision'], settings({'FB_VERSION':'original'})['fb_revision'])

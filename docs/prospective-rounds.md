@@ -188,3 +188,43 @@ See tests/testthat/test-sbayesrc-pilot.R for the independent null check.
 separately. Preserve historical and corrected FB as separate method versions.
 Report matched raw LD and the projected LD sensitivity separately. Reruns on
 already inspected targets are diagnostic. Reserve new outcomes for ranking.
+
+### Paired analysis of a sparse genome-wide posterior
+
+The existing native run stays intact. The optional second pass adds six
+arms from Functional BEATRICE revision
+`fdf7d26660926860222e317630cb52888faf10bf`. Use an independent registration
+of the cells, frozen software hashes and input fingerprints before viewing
+outcomes. The new code only reads candidate fits from the specified,
+receipt-checked directory. Preserve any failures in both passes.
+
+From the original working directory, with the reference run complete,
+set FM_SPARSE to a clean checkout of that revision, use the same Python
+environment with PYTHONDONTWRITEBYTECODE=1 and supply a TSV with columns
+`variant_names` and `odds` in exact scan order. These are positive discovery
+prior odds from the neural fit. Use the exported odds before model search,
+never marginal PIPs. Concatenate the per-block prior_odds.tsv files in
+manifest order, retaining one header. Record provenance separately.
+Only the assessor may open the synthetic truth or held-out outcomes.
+
+    python /path/to/scripts/genome/sparse_genome.py enriched-511 odds.tsv candidate
+    python /path/to/scripts/genome/assess.py enriched-511 paired-results candidate
+
+The neural arm retains fitted relative odds and rescales their shared
+baseline. The neural shape can still reuse discovery evidence. The mixture
+arm averages one-feature annotation profiles. The flat arm ignores the
+annotations. All arms enumerate zero, one and two effects and use the other
+chromosomes to estimate a prior over odds. The raw sensitivity reproduces
+unprojected discovery LD with N-2 residual degrees of freedom. The projected
+arm uses the scan covariates in both LD and degrees of freedom. It needs
+discovery/q.tsv from the registered preparation. This is a sparse prior
+experiment and cannot validate unrestricted multi-effect loci.
+
+Mapping tables include actual and posterior-expected false counts at 0.90
+and 0.95, true calls, false discovery proportion, recall and true variants
+among the top 100 and 1,000. A scan with no calls has undefined FDP. A null
+scan has undefined recall. Report calls per scan on nulls. Compare AP, Brier,
+posterior mass, attribution of true and false calls and threshold-free
+prediction at matching budgets. Do not treat a low call count as evidence
+of calibration. Summarise seeds first, keeping alternative methods, LD
+modes, marker density and simulation scenarios distinct.
