@@ -321,5 +321,55 @@ class Arena(unittest.TestCase):
             self.assertNotIn('truth', json.dumps(list(pd.read_csv(root/'sparse-1/scan.csv'))))
 
 
+
+class TestCoverage(unittest.TestCase):
+    def test_likelihood(self):
+        from overlap import transform
+        r = np.array([[1., .63, .4], [.63, 1., .7], [.4, .7, 1.]])
+        z = np.array([2., 1., -.7])
+        design = np.sqrt([250, 1000, 750])[:, None]*r
+        # Construct noise explicitly from independent cohort vectors.
+        u = np.diag([1., .5, 0.])
+        v = np.diag([0., np.sqrt(.75), 1.])
+        c = u@r@u + v@r@v
+        zz, rr, info = transform(z, r, [[250, 0], [250, 750], [0, 750]])
+        for beta in (np.array([.1, 0., -.3]), np.array([0., .1, .2])):
+            h = design @ beta
+            expected = (z-h/2) @ np.linalg.solve(c, h)
+            b = beta*np.sqrt(info)
+            self.assertAlmostEqual(expected, zz@b-b@rr@b/2)
+        zz, rr, info = transform(z, r, [[250, 750]]*3)
+        np.testing.assert_allclose(zz, z)
+        np.testing.assert_allclose(rr, r)
+        np.testing.assert_allclose(info, 1000)
+        for sizes in ([[250, 0], [0, 0], [0, 750]], [[250, 0], [200, 750], [0, 750]]):
+            with self.assertRaises(ValueError):
+                transform(z, r, sizes)
+
+    def test_same_observations(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run, 'BLOCK', 60):
+            root = Path(d)
+            r = np.tile(.3+.7*np.eye(60), (4, 1, 1))
+            np.save(root/'ld-exact.npy', r)
+            pd.DataFrame(dict(snp=np.arange(240), chrom=1, freq=.3, pos=1,
+                              block=np.repeat(np.arange(4), 60))).to_csv(
+                                  root/'sites.csv', index=False)
+            run.simulate(root, 'sparse', 3)
+            with self.assertRaisesRegex(ValueError, 'run cover'):
+                run.fit(root, 'sparse-3', 'covered', ['marginal'], 1)
+            run.cover(root, 'sparse-3')
+            run.fit(root, 'sparse-3', 'covered', ['marginal'], 1)
+            out = root/'sparse-3'/'covered'
+            a = pd.read_csv(out/'observed.csv')
+            np.testing.assert_allclose(a.z, run.view(root, 'sparse-3', 'meta').z)
+            self.assertEqual(set(a.n), {run.N//2, run.N})
+            self.assertTrue(a.n.eq(a.cohort_a+a.cohort_b).all())
+            s = pd.read_csv(out/'scan.csv')
+            self.assertTrue({'kind', 'weight', 'b'}.isdisjoint(s.columns))
+            d = pd.read_csv(out/'marginal.result')
+            np.testing.assert_allclose(d.beta, s.z/np.sqrt(s.information))
+            with self.assertRaises(FileExistsError):
+                run.cover(root, 'sparse-3')
+
 if __name__ == '__main__':
     unittest.main()

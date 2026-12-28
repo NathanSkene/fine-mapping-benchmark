@@ -2,7 +2,8 @@
 
 run.py panel ROOT --bfile PREFIX --samples TABLE [--blocks 200]
 run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic|empty]
-run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta --methods susie,fb,...
+run.py cover ROOT --cell ARCH-SEED
+run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta|covered --methods susie,fb,...
 run.py score ROOT
 """
 import argparse
@@ -18,6 +19,7 @@ import pandas as pd
 
 import decoys
 import population
+import overlap
 import score
 
 BLOCK, GENOME, H2, N = 600, 2304, .5, 100_000
@@ -104,25 +106,62 @@ def simulate(root, architecture, seed):
         cell/'scan.csv', index=False)
 
 
-def matrices(root, ld):
+def matrices(root, ld, cell=None):
+    if ld == 'covered':
+        return root/cell/ld/'ld-covered.npy'
     return root/f"ld-{'exact' if ld == 'meta' else ld}.npy"
 
 
 def view(root, cell, ld):
     """The scan a method sees in one condition."""
     d = pd.read_csv(root/cell/'scan.csv')
-    if ld == 'meta':
+    if ld in ('meta', 'covered'):
         architecture, seed = cell.split('-')
         rng = np.random.default_rng([int(seed), list(population.PARTS).index(architecture), 1])
         gone = np.where(rng.random(len(d)) < MISSING, rng.choice([-1, 1], len(d)), 0)
-        z, r = d.z.to_numpy().reshape(-1, BLOCK), np.load(matrices(root, ld), mmap_mode='r')
+        z, r = d.z.to_numpy().reshape(-1, BLOCK), np.load(matrices(root, 'exact'), mmap_mode='r')
         d['z'] = np.concatenate([population.meta(z[i], r[i], g, rng)
                                  for i, g in enumerate(gone.reshape(z.shape))])
+        if ld == 'covered':
+            d['cohort_a'] = (gone != -1)*(N//2)
+            d['cohort_b'] = (gone != 1)*(N//2)
+            d['n'] = d.cohort_a+d.cohort_b
     return d
+
+
+def cover(root, cell):
+    """Prepare one new cell before running any adapters. Never read truth."""
+    out = root/cell/'covered'
+    out.mkdir()
+    d = view(root, cell, 'covered')
+    d.to_csv(out/'observed.csv', index=False)
+    source = np.load(matrices(root, 'exact'), mmap_mode='r')
+    target = np.lib.format.open_memmap(matrices(root, 'covered', cell), mode='w+',
+                                       dtype=float, shape=source.shape)
+    if (len(d) != len(source)*source.shape[1]
+            or not np.array_equal(d.block, np.repeat(np.arange(len(source)), source.shape[1]))
+            or not d.snp.is_unique):
+        raise ValueError('invalid block or marker alignment')
+    d['information'] = np.nan
+    d['z'] = d.z.astype(float)
+    for b, block in d.groupby('block'):
+        zz, rr, info = overlap.transform(block.z, source[b], block[['cohort_a', 'cohort_b']])
+        target[b] = rr
+        d.loc[block.index, 'z'] = zz
+        d.loc[block.index, 'information'] = info
+    target.flush()
+    # A common reference scale for methods with a scalar sample size.
+    # beta_reference = sqrt(information / N) * beta_original.
+    d['observed_n'] = d.n
+    d['n'] = N
+    d.to_csv(out/'scan.tmp', index=False)
+    (out/'scan.tmp').replace(out/'scan.csv')
 
 
 def fit(root, cell, ld, names, threads):
     from methods import METHODS, Refused
+    if ld == 'covered' and not (root/cell/ld/'scan.csv').exists():
+        raise ValueError('run cover before fitting covered scans')
     out = root/cell/ld
     out.mkdir(exist_ok=True)
     if not (out/'scan.csv').exists():
@@ -131,7 +170,7 @@ def fit(root, cell, ld, names, threads):
         view(root, cell, ld).to_csv(part, index=False)
         part.replace(out/'scan.csv')
     scan = pd.read_csv(out/'scan.csv')
-    if len(scan) != len(np.load(matrices(root, ld), mmap_mode='r'))*BLOCK:
+    if len(scan) != len(np.load(matrices(root, ld, cell), mmap_mode='r'))*BLOCK:
         raise ValueError('truncated scan')
     for name in names:
         start, record = time.time(), dict(cell=cell, ld=ld, method=name, status='ok', reason='')
@@ -142,7 +181,12 @@ def fit(root, cell, ld, names, threads):
             given = scan
             if role == 'bound':
                 given = pd.concat([scan, pd.read_csv(root/cell/'settings.csv')], axis=1)
-            pip, beta, notes = method(given, matrices(root, ld), out, threads)
+            pip, beta, notes = method(given, matrices(root, ld, cell), out, threads)
+            if ld == 'covered':
+                # Only FB consumes the actual information diagonal natively.
+                if not name.startswith('fb'):
+                    beta = np.asarray(beta)*np.sqrt(scan.n/scan.information)
+                notes['coverage_adjusted'] = True
             d = pd.DataFrame(dict(pip=np.asarray(pip), beta=np.asarray(beta)))
             if len(d) != len(scan) or not np.isfinite(d).all().all() or not d.pip.between(
                     0, 1+1e-9).all():
@@ -187,11 +231,13 @@ def assess(job):
     root, folder, base, boots = job
     from methods import METHODS
     exact, shift, ref = [np.load(p, mmap_mode='r') for p in (
-        root/'ld-exact.npy', root/'ld-shift.npy', matrices(root, folder.name))]
+        root/'ld-exact.npy', root/'ld-shift.npy', matrices(root, folder.name, folder.parent.name))]
     truth, scan = np.load(folder.parent/'truth.npz'), pd.read_csv(folder/'scan.csv')
     b = truth['b']
     data = dict(b=b, kind=truth['kind'], z=scan.z.to_numpy().reshape(b.shape), n=N, r=exact,
                 shift=shift, ref=ref)
+    if 'information' in scan:
+        data['effect_scale'] = np.sqrt(N/scan.information.to_numpy()).reshape(b.shape)
     data['rivals'] = score.rivals(data)
     boot, rows, draws, audit = score.resamples(len(b), boots), [], {}, None
     native = {}
@@ -207,8 +253,8 @@ def assess(job):
         native[name] = parts, scores['native']
         if name == 'marginal':
             m.update({q: np.full(boots+1, np.nan) for q in score.POSTERIOR})
-        if name == base and folder.name == 'exact' and rec['status'] == 'ok' and b.any():
-            audit = planted(root, pip, beta, data, boot).assign(cell=folder.parent.name)
+        if name == base and rec['status'] == 'ok' and b.any():
+            audit = planted(root, pip, beta, data, boot).assign(cell=folder.parent.name, ld=folder.name)
         rows.append(rec | dict(role=METHODS.get(name, ('test',))[0]) |
                     {q: v[0] for q, v in m.items()})
         draws[name] = m
@@ -228,7 +274,9 @@ def summarise(root, base='susie', boots=500, workers=1):
     with Pool(workers) as pool:
         done = pool.map(assess, jobs, chunksize=1) if workers > 1 else [assess(j) for j in jobs]
     pd.DataFrame([x for d in done for x in d[2]]).to_csv(root/'leaderboard.csv', index=False)
-    pd.concat([d[4] for d in done if d[4] is not None]).to_csv(root/'audit.csv', index=False)
+    audits = [d[4] for d in done if d[4] is not None]
+    (pd.concat(audits) if audits else pd.DataFrame(columns=['cell', 'ld'])).to_csv(
+        root/'audit.csv', index=False)
     # Seeds share LD blocks, so one block resample is applied to every seed before averaging.
     pooled = []
     for key in sorted({(d[0].split('-')[0], d[1]) for d in done}):
@@ -256,7 +304,7 @@ def summarise(root, base='susie', boots=500, workers=1):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument('step', choices=['panel', 'simulate', 'fit', 'score'])
+    cli.add_argument('step', choices=['panel', 'simulate', 'cover', 'fit', 'score'])
     cli.add_argument('root', type=Path)
     cli.add_argument('--bfile')
     cli.add_argument('--samples')
@@ -272,6 +320,8 @@ if __name__ == '__main__':
         panel(a.root, a.bfile, a.samples, a.blocks, a.threads)
     elif a.step == 'simulate':
         simulate(a.root, a.architecture, a.seed)
+    elif a.step == 'cover':
+        cover(a.root, a.cell)
     elif a.step == 'fit':
         fit(a.root, a.cell, a.ld, a.methods.split(','), a.threads)
     else:

@@ -131,7 +131,7 @@ def gctb(scan, ld, out, threads, mode, name, annotated=True):
             dict(dropped=int(d.PIP.isna().sum())))
 
 
-def fb(scan, ld, out, threads, name='fb', odds=None, given=False):
+def fb(scan, ld, out, threads, name='fb', odds=None, given=False, external=False):
     """Diffuse Functional BEATRICE, with its own cross-fitted scale or the simulated one."""
     root = out/name
     root.mkdir()
@@ -142,14 +142,25 @@ def fb(scan, ld, out, threads, name='fb', odds=None, given=False):
         d[['snp', 'z']].to_csv(f'{base}.z', sep=' ', header=False, index=False)
         d[['snp', 'mark']].to_csv(f'{base}.annot', sep=' ', header=False, index=False)
         row = [f'{base}.z', f'{base}.npy', f'{base}.annot', root/f'out{b}', n, d.chrom.iloc[0], n-2]
+        if 'information' in d:
+            pd.DataFrame(dict(variant_names=d.snp, information=d.information)).to_csv(
+                f'{base}.info', sep='\t', index=False)
+            row.append(f'{base}.info')
         if odds:
             pd.DataFrame(dict(variant_names=d.snp, odds=d[odds])).to_csv(
                 f'{base}.odds', sep='\t', index=False)
             row.append(f'{base}.odds')
         rows.append(row)
-    cols = 'z LD annot target N chrom df'.split()+(['odds'] if odds else [])
+    cols = 'z LD annot target N chrom df'.split()
+    if 'information' in scan:
+        cols.append('information')
+    if odds:
+        cols.append('odds')
     pd.DataFrame(rows, columns=cols).to_csv(root/'manifest', sep='\t', index=False)
     scale = ['--estimate', root/'scale.csv']
+    if external:
+        # Locked sensitivity from the previous dense-panel experiment.
+        scale = ['--fraction', '.001', '--budget', str(.30*len(scan)/1376177)]
     if given:
         true = json.loads((out.parent/'architecture.json').read_text())
         scale = ['--fraction', true['fraction'], '--budget', true['budget']]
@@ -194,6 +205,7 @@ def learned(f, plain):
 METHODS = dict(
     marginal=('plain', marginal), susie=('plain', susie), susieinf=('plain', susieinf),
     fb=('plain', fb),
+    fb_external=('sensitivity', arm(fb, 'fb_external', external=True)),
     sbayesr=('plain', arm(gctb, ['--sbayes', 'R'], 'sbayesr', annotated=False)),
     susie_learned=('learned', learned(susie, 'susie')),
     fb_learned=('learned', learned(lambda s, l, o, t, w: fb(s, l, o, t, w, w), 'fb')),

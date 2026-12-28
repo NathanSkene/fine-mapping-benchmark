@@ -144,6 +144,9 @@ def evaluate(pip, beta, data, boot):
     out['log_loss'] = boot @ -np.where(causal, np.log(q), np.log1p(-q)).sum(1)/boot.sum(1)
     out['pip_sum'] = boot @ pip.sum(1)/boot.sum(1)
     parts, scores = {}, policies(pip, beta, z, n, data['ref'], ties)
+    if 'effect_scale' in data:
+        for policy in ('lead', 'budget'):
+            scores[policy] *= data['effect_scale']
     for name, w in scores.items():
         for suffix, mat in (('', data['r']), ('_shift', data['shift'])):
             parts[name+suffix] = quadratic(w, data['b'], mat)
