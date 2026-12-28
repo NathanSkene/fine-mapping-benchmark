@@ -35,6 +35,49 @@ def single(z, n, slab=2.5e-4):
     return p, p*z*np.sqrt(n)*slab/(1+n*slab)
 
 
+class TestRepeatedRuns(unittest.TestCase):
+    def test_repeatability(self):
+        from chain_audit import audit
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ld = root/'ld'
+            ld.mkdir()
+            (ld/'snp.info').write_text('ID A1 A2\na A C\nb C G\n')
+            ma, annot = root/'sum', root/'ann'
+            ma.write_text('SNP A1 A2\na A C\nb C G\n')
+            annot.write_text('SNP mark\na 1\nb 0\n')
+
+            def make(i, seed, body, mode='sbayes', length=3000):
+                p = root/str(i)
+                log = root/f'{i}.log'
+                log.write_text(f'GCTB 2.5.5\nAnalysis started: today\n--{mode} RC\n'
+                               f'--ldm-eigen {ld}\n--gwas-summary {ma}\n--annot {annot}\n'
+                               f'--seed {seed}\n--out {p}\nChain length: {length} iterations\n'
+                               'Burn-in: 1000 iterations\nMCMC cycles completed.\n'
+                               'Analysis finished: today\n')
+                Path(str(p)+'.snpRes').write_text('Name A1 A2 PIP\n'+body)
+                return p, log
+
+            a = make(1, 47, 'a A C .99\nb C G .95\n')
+            b = make(2, 83, 'b C G .93\na A C .03\n')
+            r = audit(ma, annot, ld, [a, b], root/'ok')
+            self.assertEqual((r['original'], r['unanimous'], r['average'],
+                              r['original_unstable']), (2, 1, 1, 1))
+            d = pd.read_csv(root/'ok/chain_audit.csv')
+            np.testing.assert_allclose(d.mean_pip, [.51, .94])
+            for bad in (a, make(8, 47, 'a A C .8\nb C G .3\n'), make(3, 9, 'a A C .8\n'),
+                        make(4, 9, 'a C A .8\nb C G .3\n'),
+                        make(5, 9, 'a A C .8\nb C G .3\n', mode='gwfm'),
+                        make(6, 9, 'a A C .8\nb C G .3\n', length=10000),
+                        make(7, 9, 'a A C .8\nb C G 1.3\n')):
+                with self.assertRaises(ValueError):
+                    audit(ma, annot, ld, [a, bad], root/'bad')
+            b[1].write_text('Analysis started: today\n')
+            with self.assertRaises(ValueError):
+                audit(ma, annot, ld, [a, b], root/'bad')
+            self.assertFalse((root/'bad').exists())
+
+
 class Arena(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

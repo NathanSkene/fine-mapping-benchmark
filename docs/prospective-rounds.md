@@ -1,5 +1,8 @@
 # Prospective assessment of fine-mapping methods
 
+For sensitivity to independent GCTB runs see the
+[chain audit](gctb-chain-audit.md). Preserve the original predictions.
+
 ## The questions
 
 1. Which variants should we follow up at a particular locus? Give each regional
