@@ -162,6 +162,8 @@ def arm(f, *args, **kw):
 def learned(f, plain):
     """Plug-in annotation prior from the method's own unannotated fit on other chromosomes."""
     def run(scan, ld, out, threads):
+        if not (out/f'{plain}.result').exists():
+            raise RuntimeError(f'needs the {plain} fit, which failed or has not run')
         pip = pd.read_csv(out/f'{plain}.result').pip.to_numpy()
         pip, mark, odds = np.where(pip >= .1, pip, 0), scan.mark == 1, np.ones(len(scan))
         for c in scan.chrom.unique():

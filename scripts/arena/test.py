@@ -258,9 +258,15 @@ class Arena(unittest.TestCase):
             stand_in = 'test', lambda s, *_: (*[x.ravel() for x in single(
                 s.z.to_numpy().reshape(self.b.shape), self.n)], {})
             broken = 'test', lambda *_: 1/0
-            with mock.patch.dict(methods.METHODS, susie=stand_in, broken=broken):
+            needy = 'test', methods.learned(None, 'broken')
+            with mock.patch.dict(methods.METHODS, susie=stand_in, broken=broken, needy=needy):
                 for ld in ('exact', 'meta'):
-                    run.fit(root, 'sparse-1', ld, ['marginal', 'susie', 'broken'], 1)
+                    # Left by an earlier success, and must not be read as this run's answer.
+                    stale = root/'sparse-1'/ld/'broken.result'
+                    stale.parent.mkdir()
+                    stale.write_text('pip,beta\n')
+                    run.fit(root, 'sparse-1', ld, ['marginal', 'susie', 'broken', 'needy'], 1)
+                    self.assertFalse(stale.exists())
                 run.summarise(root, boots=20)
             full, part = [pd.read_csv(root/f'sparse-1/{x}/scan.csv').z for x in ('exact', 'meta')]
             self.assertAlmostEqual((full != part).mean(), run.MISSING, delta=.02)
@@ -269,7 +275,9 @@ class Arena(unittest.TestCase):
             self.assertLess(pooled.ap_gain_high['exact', 'broken'], 0)
             t = pd.read_csv(root/'leaderboard.csv')
             t = t[t.ld == 'exact'].set_index('method')
-            self.assertEqual(t.status.to_dict(), dict(marginal='ok', susie='ok', broken='failed'))
+            self.assertEqual(t.status.to_dict(), dict(
+                marginal='ok', susie='ok', broken='failed', needy='failed'))
+            self.assertIn('needs the broken fit', t.reason['needy'])
             self.assertIn('ZeroDivisionError', t.reason['broken'])
             self.assertTrue(np.isnan(t.miscalibration['marginal']))
             self.assertGreater(t.ap['susie'], t.ap['marginal'])

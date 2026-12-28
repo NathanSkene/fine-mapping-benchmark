@@ -132,6 +132,8 @@ def fit(root, cell, ld, names, threads):
         raise ValueError('truncated scan')
     for name in names:
         start, record = time.time(), dict(cell=cell, ld=ld, method=name, status='ok', reason='')
+        for old in ('result', 'snpRes'):  # A failed rerun must not leave the last answer behind.
+            (out/f'{name}.{old}').unlink(missing_ok=True)
         try:
             pip, beta, notes = METHODS[name][1](scan, matrices(root, ld), out, threads)
             d = pd.DataFrame(dict(pip=np.asarray(pip), beta=np.asarray(beta)))
