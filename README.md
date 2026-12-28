@@ -17,6 +17,10 @@ calibration, failures and out-of-sample prediction. The legacy evaluator below
 uses method-specific successful fits and a threshold grid. Do not use its
 pooled AUPRC to declare a winner.
 
+To compare methods at realistic power on identical inputs, use the
+[arena](docs/arena.md). It also checks which metrics can tell a causal variant
+from its LD neighbours.
+
 ```sh
 Rscript --vanilla scripts/rounds/test.R
 ```

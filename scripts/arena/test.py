@@ -1,0 +1,325 @@
+"""Arena checks on synthetic genotypes. No participant data or external programs."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'genome'))
+import assess
+import decoys
+import methods
+import population
+import run
+import score
+
+
+def panel(rng, people=60, m=80):
+    """Correlated genotypes with fewer people than variants."""
+    x = rng.normal(size=(2*people, m))
+    for j in range(1, m):
+        x[:, j] = .93*x[:, j-1]+np.sqrt(1-.93**2)*x[:, j]
+    hap = x > rng.uniform(-1, 1, m)
+    return (hap[:people]+hap[people:].astype(int)).astype(float), np.arange(m)*4000.
+
+
+def single(z, n, slab=2.5e-4):
+    """Exact posterior mean of a one-causal model, a calibrated stand-in for a method."""
+    lbf = .5*z**2*n*slab/(1+n*slab)-.5*np.log1p(n*slab)
+    p = np.exp(lbf-lbf.max(1, keepdims=True))
+    p /= p.sum(1, keepdims=True)
+    return p, p*z*np.sqrt(n)*slab/(1+n*slab)
+
+
+class Arena(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(8)
+        cls.n, blocks = 100_000, 150
+        g = [panel(rng) for _ in range(blocks)]
+        cls.g = g
+        cls.r = np.array([population.exact(*x)[0] for x in g])
+        cls.b = np.zeros(cls.r.shape[:2])
+        cls.b[np.arange(blocks), rng.integers(80, size=blocks)] = rng.normal(
+            scale=np.sqrt(2.5e-4), size=blocks)
+        cls.z = np.array([population.scan(r, b, cls.n, rng) for r, b in zip(cls.r, cls.b)])
+        cls.data = dict(b=cls.b, kind=(cls.b != 0).astype(int), z=cls.z, n=cls.n, r=cls.r,
+                        ref=cls.r, shift=cls.r)
+        cls.data['rivals'] = score.rivals(cls.data)
+        cls.base = single(cls.z, cls.n)
+
+    def test_population_ld(self):
+        g, pos = self.g[0]
+        r = self.r[0]
+        self.assertLess(np.linalg.matrix_rank(np.corrcoef(g.T)), len(r))
+        self.assertGreater(np.linalg.eigvalsh(r)[0], 1e-7)
+        drawn = population.reference(g, pos, 60000, np.random.default_rng(1))
+        self.assertLess(np.abs(drawn-r).max(), 5/np.sqrt(60000))
+        small = population.reference(g, pos, 500, np.random.default_rng(1))
+        self.assertAlmostEqual(np.sqrt(((small-r)**2).mean())*np.sqrt(500), 1, delta=.35)
+
+    def test_architecture(self):
+        rng = np.random.default_rng(3)
+        weight = np.where(np.arange(600) < 30, 20., 1.)*600/1170
+        for name, count in (('sparse', 1), ('polygenic', 6.3)):
+            x, kind = map(np.array, zip(*[population.effects(weight, name, 2e-4, rng)
+                                          for _ in range(4000)]))
+            self.assertTrue(((x != 0) == (kind > 0)).all())
+            self.assertAlmostEqual((x != 0).sum(1).mean()/count, 1, delta=.05)
+            self.assertAlmostEqual((x**2).sum(1).mean()/2e-4, 1, delta=.1)
+            self.assertAlmostEqual((x[:, :30] != 0).sum()/(x != 0).sum(), 600/1170, delta=.03)
+        large = (kind == 1).sum(1).mean()
+        self.assertAlmostEqual(large/.3, 1, delta=.1)
+        # A block with twice the prior weight holds twice the causal variants.
+        rich = np.mean([(population.effects(2*weight, 'sparse', 2e-4, rng)[1] > 0).sum()
+                        for _ in range(4000)])
+        self.assertAlmostEqual(rich/2, 1, delta=.05)
+        self.assertFalse(population.effects(weight, 'empty', 2e-4, rng)[0].any())
+        # Clustered marks keep the share and form runs.
+        x = population.marks(400000, .05, 10, rng)
+        self.assertAlmostEqual(x.mean(), .05, delta=.004)
+        self.assertAlmostEqual(x.sum()/(np.diff(x) == 1).sum(), 10, delta=.5)
+
+    def test_scan_moments(self):
+        rng, r, b = np.random.default_rng(4), self.r[0], self.b[0]
+        z = np.array([population.scan(r, b, self.n, rng) for _ in range(6000)])
+        np.testing.assert_allclose(z.mean(0), np.sqrt(self.n)*r @ b, atol=.07)
+        np.testing.assert_allclose(np.cov(z.T), r, atol=.09)
+
+
+    def test_meta(self):
+        rng, r = np.random.default_rng(12), self.r[0]
+        mean = np.sqrt(self.n)*r @ self.b[0]
+        gone = np.repeat([0, 1, -1, 0], 20)
+        x = np.array([(z, population.meta(z, r, gone, rng)) for z in
+                      (population.scan(r, self.b[0], self.n, rng) for _ in range(6000))])
+        full, part = x[:, 0], x[:, 1]
+        np.testing.assert_array_equal(part[:, gone == 0], full[:, gone == 0])
+        np.testing.assert_allclose(part[:, gone != 0].mean(0), mean[gone != 0]/2**.5, atol=.07)
+        np.testing.assert_allclose(part.std(0), 1, atol=.05)
+        # Variants held by different cohorts are independent given the truth.
+        c = np.corrcoef(part.T)
+        np.testing.assert_allclose(c[20:40, 40:60], 0, atol=.07)
+        np.testing.assert_allclose(c[20:40, :20], r[20:40, :20]/2**.5, atol=.07)
+
+    def test_average_precision(self):
+        rng = np.random.default_rng(5)
+        truth, s = rng.random(400) < .1, rng.integers(12, size=400)/12
+        want = assess.mapping(truth, s, None, False)['ap']
+        grid = [x.reshape(4, 100) for x in (truth, s, np.ones(400, bool))]
+        self.assertAlmostEqual(score.ap(*grid, np.ones((1, 4)))[0], want)
+        # A bootstrap weight equals repeating the block.
+        twice = np.r_[0:100, 0:100, 200:400]
+        self.assertAlmostEqual(score.ap(*grid, np.array([[2., 0, 1, 1]]))[0],
+                               assess.mapping(truth[twice], s[twice], None, False)['ap'])
+        # Dropped variants leave no trace.
+        keep = rng.random(400) < .7
+        self.assertAlmostEqual(score.ap(*grid[:2], keep.reshape(4, 100), np.ones((1, 4)))[0],
+                               assess.mapping(truth[keep], s[keep], None, False)['ap'])
+
+    def test_expected_r2(self):
+        rng = np.random.default_rng(6)
+        g, pos = self.g[1]
+        w, b = rng.normal(size=(2, 80))
+        x, _ = population.standardise(population.people(g, pos, 200000, rng))
+        got = score.r2(score.quadratic(w[None], b[None], self.r[1:2]), np.ones((1, 1)))[0]
+        self.assertAlmostEqual(got, max(0, np.corrcoef(x @ w, x @ b)[0, 1])**2, delta=.01)
+
+    def test_cohort_size(self):
+        # Both scores and the phenotype are Gaussian with the stated correlations.
+        rho, h2, a, b = .8, .5, np.array([[.45, 1., 1.]]), np.array([[.3, 1., 1.]])
+        n = int(score.cohort(a, b, rho, h2))
+        c = np.array([[1, rho, .45*h2**.5], [rho, 1, .3*h2**.5], [.45*h2**.5, .3*h2**.5, 1]])
+        x = np.random.default_rng(7).normal(size=(4000, n, 3)) @ np.linalg.cholesky(c).T
+        x = (x-x.mean(1, keepdims=True))/x.std(1, keepdims=True)
+        d = (x[..., 0]*x[..., 2]).mean(1)-(x[..., 1]*x[..., 2]).mean(1)
+        self.assertAlmostEqual((d > 1.96*d.std()).mean(), .8, delta=.04)
+
+    def test_decoys(self):
+        p, w = self.base
+        for i in range(20):
+            t = self.b[i] != 0
+            q, v = decoys.swap(p[i], w[i], t, self.r[i])
+            np.testing.assert_allclose(np.sort(q), np.sort(p[i]))
+            j = np.flatnonzero(t)[0]
+            tag = np.argmax(np.where(t, -1, self.r[i][j]**2))
+            self.assertAlmostEqual(q[j], min(p[i][j], p[i][tag]))
+        o, _ = decoys.overconfident(p, w)
+        self.assertTrue((np.diff(o.ravel()[np.argsort(p, None)]) >= 0).all())
+        self.assertTrue((o >= p).all())
+
+    def test_audit(self):
+        """Metrics must reward the right variant and separate certainty from ranking."""
+        p, w = self.base
+        rng = np.random.default_rng(9)
+        n = len(p)
+        pairs = dict(
+            base=(p, w), oracle=decoys.oracle(self.b), overconfident=decoys.overconfident(p, w),
+            swap=map(np.array, zip(*[decoys.swap(p[i], w[i], self.b[i] != 0, self.r[i])
+                                     for i in range(n)])),
+            swap_quarter=map(np.array, zip(*[decoys.swap(p[i], w[i], self.b[i] != 0, self.r[i],
+                                                         .25, rng) for i in range(n)])),
+            shuffle=map(np.array, zip(*[decoys.shuffle(p[i], w[i], rng) for i in range(n)])))
+        boot = score.resamples(n, 300)
+        got = {k: score.evaluate(*v, self.data, boot)[0] for k, v in pairs.items()}
+        a = score.audit(got).set_index(['worse', 'metric']).verdict
+        self.assertEqual([a['base', 'ap'], a['swap', 'ap'], a['shuffle', 'ap']], ['pass']*3)
+        self.assertEqual(a['overconfident', 'ap'], 'blind')
+        self.assertEqual([a[k, 'log_loss'] for k in ('base', 'swap', 'shuffle', 'overconfident')],
+                         ['pass']*4)
+        self.assertEqual(a['swap', 'region_ap'], 'blind')
+        self.assertEqual(a['swap', 'beats_tag'], 'pass')
+        self.assertLess(got['swap']['beats_tag'][0], .5)
+        self.assertLess(got['swap']['ap'][0], got['swap_quarter']['ap'][0])
+        self.assertLessEqual(got['swap_quarter']['ap'][0], got['base']['ap'][0])
+        self.assertFalse((a == 'WRONG').any())
+        self.assertAlmostEqual(got['oracle']['r2_native'][0], 1)
+        self.assertEqual(got['oracle']['ap'][0], 1)
+        self.assertEqual((got['oracle']['fdp_claimed10'][0], got['oracle']['recall_claimed10'][0]),
+                         (0, 1))
+        # The reason recall at a claimed FDR is reported but never used to rank.
+        self.assertGreater(got['overconfident']['recall_claimed10'][0],
+                           got['base']['recall_claimed10'][0])
+        self.assertEqual(a['overconfident', 'excess_fdp'], 'pass')
+
+    def test_ties_go_to_larger_effects(self):
+        # An oracle is certain of every causal variant. Its short list must hold the big ones.
+        b = np.zeros((2, 80))
+        b[0, [5, 40, 70]] = .01, .02, .03
+        budget = score.policies((b != 0).astype(float), b, self.z[:2], self.n, self.r[:2],
+                                np.random.default_rng(1).random(b.shape))['budget']
+        np.testing.assert_array_equal(np.flatnonzero(budget[0]), [40, 70])
+
+    def test_small_effects(self):
+        """A small effect cannot cost a method rank, and calling it is not an error."""
+        kind = self.data['kind'].copy()
+        i = np.arange(len(kind))
+        j = (np.argmax(kind, 1)+40) % 80
+        kind[i, j] = 2
+        d = dict(self.data, b=np.where(kind == 2, 1e-4, self.b), kind=kind)
+        p = (kind == 1)*.95
+        top = np.where(kind == 2, .99, p)
+        one = np.ones((1, len(p)))
+        a, b = [score.evaluate(x, p, d, one)[0] for x in (p, top)]
+        self.assertEqual((a['ap'][0], b['ap'][0]), (1, 1))
+        self.assertEqual((b['true_90'][0], b['false_90'][0]), (2*len(p), 0))
+
+    def test_claimed_fdr(self):
+        """A calibrated list keeps its promise and an overconfident one breaks it."""
+        rng, one = np.random.default_rng(14), np.ones((1, 150))
+        p = rng.beta(.05, .5, self.b.shape)
+        kind = (rng.random(p.shape) < p).astype(int)
+        d = dict(self.data, kind=kind, b=kind*1e-3)
+        good = score.evaluate(p, p, d, one)[0]
+        bad = score.evaluate(*decoys.overconfident(p, p), d, one)[0]
+        self.assertAlmostEqual(good['fdp_claimed10'][0], .1, delta=.03)
+        self.assertGreater(bad['fdp_claimed10'][0], .15)
+
+    def test_learned_prior(self):
+        """Odds come from other chromosomes only and point the right way."""
+        with tempfile.TemporaryDirectory() as d:
+            rng = np.random.default_rng(15)
+            scan = pd.DataFrame(dict(chrom=np.repeat(range(1, 11), 1000),
+                                     mark=rng.random(10000) < .05)).astype(int)
+            pip = np.where(rng.random(10000) < np.where(scan.mark, .1, .005), .9, 0.)
+            seen = []
+            for shift in (0., .9):
+                x = pip.copy()
+                x[scan.chrom == 1] = shift
+                pd.DataFrame(dict(pip=x)).to_csv(Path(d)/'m.result', index=False)
+                methods.learned(lambda s, *_: seen.append(s.m_learned.to_numpy()), 'm')(
+                    scan, None, Path(d), 1)
+            first = scan.chrom == 1
+            np.testing.assert_array_equal(seen[0][first], seen[1][first])
+            self.assertTrue((seen[0][scan.mark == 0] == 1).all())
+            self.assertAlmostEqual(np.log(seen[0][first & (scan.mark == 1)][0]/20), 0, delta=.7)
+
+    def test_abstention(self):
+        zero = np.zeros_like(self.b)
+        m = score.evaluate(zero, zero, self.data, np.ones((1, len(zero))))[0]
+        self.assertEqual((m['true_90'][0], m['miscalibration'][0], m['r2_native'][0]), (0, 0, 0))
+        self.assertLess(m['ap'][0], .02)
+
+    def test_gctb_eigen(self):
+        with tempfile.TemporaryDirectory() as d:
+            ld = Path(d)/'ld-exact.npy'
+            np.save(ld, self.r[:2])
+            scan = pd.DataFrame(dict(snp=[f'v{i}' for i in range(160)], chrom=1,
+                                     pos=range(160), block=np.repeat([0, 1], 80)))
+            raw = (methods.eigen(ld, scan.assign(n=9), .3)/'block2.eigen.bin').read_bytes()
+            m, k = np.frombuffer(raw[:8], '<i4')
+            w = np.frombuffer(raw[16:16+4*k], '<f4')
+            v = np.frombuffer(raw[16+4*k:], '<f4').reshape(k, m)
+            self.assertGreaterEqual(w.sum(), .995*80-1e-3)
+            np.testing.assert_allclose(v.T*w @ v, self.r[1], atol=.05)
+            pairs = pd.read_csv(Path(d)/'ld-exact-gctb/rsq0.5.pwld', sep=' ')
+            self.assertEqual(2*len(pairs), sum((x**2 > .5).sum()-80 for x in self.r[:2]))
+
+    def test_failed_arm_is_kept(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(run, 'BLOCK', 80):
+            root = Path(d)
+            for k in ('exact', 'shift'):
+                np.save(root/f'ld-{k}.npy', self.r)
+            pd.DataFrame(dict(snp=np.arange(self.b.size), chrom=1, freq=.3, pos=1,
+                              block=np.repeat(np.arange(len(self.b)), 80))).to_csv(
+                                  root/'sites.csv', index=False)
+            run.simulate(root, 'sparse', 1)
+            stand_in = 'test', lambda s, *_: (*[x.ravel() for x in single(
+                s.z.to_numpy().reshape(self.b.shape), self.n)], {})
+            broken = 'test', lambda *_: 1/0
+            needy = 'test', methods.learned(None, 'broken')
+            seen = {}
+
+            def spy(role):
+                def f(s, *_):
+                    seen[role] = set(s)
+                    return s.z*0, s.z*0, {}
+                return role, f
+            with mock.patch.dict(methods.METHODS, susie=stand_in, broken=broken, needy=needy,
+                                 open=spy('plain'), told=spy('bound')):
+                for ld in ('exact', 'meta'):
+                    # Left by an earlier success, and must not be read as this run's answer.
+                    stale = root/'sparse-1'/ld/'broken.result'
+                    stale.parent.mkdir()
+                    stale.write_text('pip,beta\n')
+                    run.fit(root, 'sparse-1', ld, ['marginal', 'susie', 'broken', 'needy'], 1)
+                    self.assertFalse(stale.exists())
+                run.fit(root, 'sparse-1', 'exact', ['open', 'told'], 1)
+                # A trait with no signal still scores, on false calls alone.
+                run.simulate(root, 'empty', 1)
+                run.fit(root, 'empty-1', 'exact', ['marginal', 'susie'], 1)
+                run.summarise(root, boots=20)
+                # An arm that was never run stops the pooling. It is not left out quietly.
+                (root/'empty-1/exact/marginal.json').rename(root/'kept')
+                run.simulate(root, 'empty', 2)
+                run.fit(root, 'empty-2', 'exact', ['marginal', 'susie'], 1)
+                with self.assertRaisesRegex(ValueError, 'empty-1/exact: marginal'):
+                    run.summarise(root, boots=20)
+            self.assertEqual(seen['bound']-seen['plain'], {'weight', 'wrong'})
+            full, part = [pd.read_csv(root/f'sparse-1/{x}/scan.csv').z for x in ('exact', 'meta')]
+            self.assertAlmostEqual((full != part).mean(), run.MISSING, delta=.02)
+            pooled = pd.read_csv(root/'pooled.csv').set_index(['architecture', 'ld', 'method'])
+            self.assertTrue(np.isnan(pooled.ap['empty', 'exact', 'susie']))
+            self.assertLessEqual(pooled.false_90['empty', 'exact', 'susie'], 2)
+            pooled = pooled.loc['sparse']
+            self.assertEqual(pooled.refused['exact', 'needy'], 1)
+            self.assertEqual(pooled.failed['exact', 'broken'], 1)
+            self.assertLess(pooled.ap_gain_high['exact', 'broken'], 0)
+            t = pd.read_csv(root/'leaderboard.csv')
+            t = t[(t.ld == 'exact') & (t.cell == 'sparse-1')].set_index('method')
+            self.assertEqual(t.status.to_dict(), dict(
+                marginal='ok', susie='ok', broken='failed', needy='refused', open='ok', told='ok'))
+            self.assertIn('needs the broken fit', t.reason['needy'])
+            self.assertIn('ZeroDivisionError', t.reason['broken'])
+            self.assertTrue(np.isnan(t.miscalibration['marginal']))
+            self.assertGreater(t.ap['susie'], t.ap['marginal'])
+            self.assertEqual(t.true_90['broken'], 0)
+            self.assertNotIn('truth', json.dumps(list(pd.read_csv(root/'sparse-1/scan.csv'))))
+
+
+if __name__ == '__main__':
+    unittest.main()
