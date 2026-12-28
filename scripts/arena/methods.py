@@ -18,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 ENV = dict(os.environ, OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OMP_NUM_THREADS='1')
 
 
+class Refused(RuntimeError):
+    """The method looked at the scan and declined to answer. Anything else is a crash."""
+
+
 def call(args, log, **kw):
     with open(log, 'w') as f:
         code = subprocess.run([str(a) for a in args], stdout=f, stderr=subprocess.STDOUT,
@@ -34,7 +38,10 @@ def marginal(scan, ld, out, threads):
 
 def susie(scan, ld, out, threads, weights=None, name=None):
     dest = out/(name or weights or 'susie')
-    source = out/(f'{weights}-scan.csv' if weights and not name else 'scan.csv')
+    source = out/'scan.csv'
+    if weights:
+        source = Path(f'{dest}-scan.csv')
+        scan.to_csv(source, index=False)
     call([os.environ.get('RSCRIPT', 'Rscript'), HERE/'susie.R', ld, source,
           f'{dest}.csv', threads]+([weights] if weights else []), f'{dest}.log')
     d = pd.read_csv(f'{dest}.csv').sort_values('i')
@@ -146,8 +153,13 @@ def fb(scan, ld, out, threads, name='fb', odds=None, given=False):
     if given:
         true = json.loads((out.parent/'architecture.json').read_text())
         scale = ['--fraction', true['fraction'], '--budget', true['budget']]
-    call([sys.executable, '-m', 'scripts.diffuse', '--manifest', root/'manifest', *scale,
-          '--seed', 47], f'{root}.log', cwd=os.environ['FM_SPARSE'])
+    try:
+        call([sys.executable, '-m', 'scripts.diffuse', '--manifest', root/'manifest', *scale,
+              '--seed', 47], f'{root}.log', cwd=os.environ['FM_SPARSE'])
+    except RuntimeError as e:
+        if 'unresolved architecture' in str(e):
+            raise Refused('its scale estimate is below 3 SE on some chromosome') from e
+        raise
     d = pd.concat([pd.read_csv(root/f'out{b}'/'diffuse.csv') for b in scan.block.unique()])
     assert np.array_equal(d.variant_names, scan.snp)
     for f in [*root.glob('*.npy')]:
@@ -163,7 +175,7 @@ def learned(f, plain):
     """Plug-in annotation prior from the method's own unannotated fit on other chromosomes."""
     def run(scan, ld, out, threads):
         if not (out/f'{plain}.result').exists():
-            raise RuntimeError(f'needs the {plain} fit, which failed or has not run')
+            raise Refused(f'needs the {plain} fit, which gave no answer')
         pip = pd.read_csv(out/f'{plain}.result').pip.to_numpy()
         pip, mark, odds = np.where(pip >= .1, pip, 0), scan.mark == 1, np.ones(len(scan))
         for c in scan.chrom.unique():
@@ -172,7 +184,6 @@ def learned(f, plain):
             on, off = [(pip[rest & q].sum()+.5)/(rest & q).sum() for q in (mark, ~mark)]
             odds[(scan.chrom == c) & mark] = on/off
         name = plain+'_learned'
-        scan.assign(**{name: odds}).to_csv(out/f'{name}-scan.csv', index=False)
         return f(scan.assign(**{name: odds}), ld, out, threads, name)
     return run
 

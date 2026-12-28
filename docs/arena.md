@@ -18,10 +18,12 @@ real people but too few of them (N=478) for any fine-mapping method to have powe
 - **Architecture.** *Sparse*: one expected causal variant per block. *Polygenic*:
   0.3 large and 6 small per block, half the variance each. Large effects are the
   target. Small ones are nearly all undetectable, so they are left out of the
-  rankings, and calling one is never an error.
+  rankings, and calling one is never an error. *Empty*: no effects at all, where
+  every call is false and refusing to answer is correct.
 - **Annotation.** One mark on 5% of variants gives 20 times the prior odds, a
   strong and clean signal. In *clustered* the marks come in runs averaging 10
-  variants, so tags often share the mark, as in real annotations.
+  variants, so tags often share the mark, as in real annotations. Odds apply
+  across the genome, so a block rich in marks holds more causal variants.
 - **LD given to the methods.** Exact, or the sample LD of 4,000 or 500 synthetic
   people from the same population. All methods read the same matrices.
 - **Messy meta-analysis (`meta`).** Two cohorts of N/2, with 25% of variants
@@ -35,19 +37,23 @@ real people but too few of them (N=478) for any fine-mapping method to have powe
 | plain | marginal | absolute z, a ranking with no posterior |
 | plain | susie, susieinf | susieR and the SuSiE-inf author source, L=10 |
 | plain | sbayesr | GCTB without the annotation |
-| plain | fb | diffuse Functional BEATRICE, own scale estimate, annotation not read |
-| learned | susie_learned, fb_learned | the same, with enrichment estimated from the plain fit on other chromosomes |
+| plain | fb | the diffuse sampler in the Functional BEATRICE repository, own scale estimate, annotation not read. It is a spike-and-slab Gibbs sampler, not the published neural model |
+| learned | susie_learned, fb_learned | the same, with enrichment estimated by this arena from the plain fit on other chromosomes |
 | learned | sbayesrc, gwfm | GCTB, learning the annotation jointly |
 | bound | susie_true, susie_wrong | SuSiE given the true prior weights, or those weights shuffled |
 | bound | fb_given, fb_true | Functional BEATRICE given the simulated causal fraction and variance, then the true weights as well |
 
 Compare plain with plain and learned with learned. Bound arms use simulation
-settings and are never competitors. The gap between `susie` and `susie_true` is
-the most that SuSiE could gain from this annotation. If it is small, the test
-cannot show a functional benefit.
+settings and are never competitors. `scan.csv` is all that the other arms are
+given. The gap between `susie` and `susie_true` shows roughly what the annotation
+is worth to SuSiE. If it is small, the test cannot show a functional benefit. It is
+not a strict ceiling: SuSiE rescales its prior within each block and always expects
+the same number of effects.
 
-A method that fails scores as an abstention and keeps its row, with the reason.
-Dropping it would average only the scans it found easy.
+A method without an answer scores as an abstention and keeps its row. Dropping it
+would average only the scans it found easy. `refused` means that the method declined.
+`failed` means that it crashed, which is ours to fix before anyone reads the table.
+Scoring stops if an arm was not run on every seed of a condition.
 
 ## Outputs
 
@@ -58,7 +64,8 @@ Dropping it would average only the scans it found easy.
   resamples LD blocks once for all seeds, because seeds share blocks.
 - `beats_tag`: how often a strong causal variant (N b^2 >= 30) has a higher PIP
   than its best tag. `beats_tag_0.95` is the same for tags with r2 0.95 to 0.99.
-  A half is a coin toss.
+  A half is a coin toss. With one signal in a block, marginal z does about as well as any
+  method without annotations, so this shows what annotations add and little else.
 - `true_90`, `false_90`, `expected_false_90`: calls at PIP >= 0.9 against the
   errors the method itself predicts.
 - `recall_claimed10`, `fdp_claimed10`: what a list with a claimed 10% FDR finds,
@@ -90,7 +97,8 @@ Check it before planning a prediction contest.
 Expected R2 is computed from the known LD, so there is no test-set noise.
 
 - **native**: the method's own posterior mean effects.
-- **budget**: the top 200 variants with joint ridge weights.
+- **budget**: the top 200 variants with joint ridge weights. Equal PIPs go to the
+  larger effect.
 - **lead**: one variant per block. There is no room to add tags.
 
 ## Running it
@@ -99,22 +107,33 @@ Expected R2 is computed from the known LD, so there is no test-set noise.
 cd scripts/arena
 export RSCRIPT=Rscript GCTB=/path/gctb FM_SPARSE=/path/functional-beatrice FM_INF=/path/fine-mapping-inf
 python run.py panel ROOT --bfile 1000G_phase3_common_norel --samples 1000G_phase3_common_norel.fam2
-python run.py simulate ROOT --seed 101 --architecture sparse
-python run.py fit ROOT --cell sparse-101 --ld exact --methods marginal,susie,susie_learned
+python run.py simulate ROOT --seed 301 --architecture sparse
+python run.py fit ROOT --cell sparse-301 --ld exact --methods marginal,susie,susie_learned
 python run.py score ROOT --threads 4
 python test.py
 ```
 
-ROOT holds participant-derived LD and results. Keep it outside Git. Seeds 1 to 9
-are for development. A method developed on this generator needs a fresh one for
-its assessment.
+ROOT holds participant-derived LD and results. Keep it outside Git.
+
+Seeds 1 to 9 and 101 to 103 are for development: the generator and the scoring were
+revised after some of their results had been seen. Seeds 201 to 203 are the first
+assessment, frozen on issue #11 before they were drawn. Use new seeds for the next.
+All seeds share the same 200 LD blocks. A method developed on this generator needs a
+different generator for its assessment. For a contest between groups, hold the truth
+with someone outside them, as in the [prospective rounds](prospective-rounds.md).
 
 ## What it cannot show
 
 - It is a simulation with Gaussian effects, common variants and equal block sizes.
+- The panel is thin, with a median of 586 variants per Mb. Imputed or sequenced data
+  has several times more, so real causal variants have more and closer tags. Every
+  causal variant is typed.
 - Global methods see 200 blocks, not the genome, so they learn their
-  hyperparameters from less data than in practice. Functional BEATRICE's scale
-  estimator often declines to run at this size.
+  hyperparameters from less data than in practice. Functional BEATRICE needs its
+  scale estimate to pass 3 standard errors with each chromosome left out, and refuses
+  the whole scan if one does not. That happens here more than in genome-wide scans.
+- Intervals resample blocks around finished fits. They leave out uncertainty in
+  hyperparameters shared across blocks, so they are too narrow for global methods.
 - GCTB keeps 99.5% of the LD variance, its default. That costs it some power to
   separate variants with r2 above 0.95.
 - Methods run at their defaults. None uses an LD-mismatch correction.

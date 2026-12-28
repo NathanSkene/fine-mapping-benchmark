@@ -51,7 +51,8 @@ def policies(pip, beta, z, n, r, ties):
     lead:   the top variant of each block, marginal weight. No room for extra tags.
     """
     blocks, m = pip.shape
-    order = np.lexsort((ties.ravel(), -pip.ravel()))[:blocks]
+    size = -abs(beta)  # An equal PIP goes to the larger effect, then to chance.
+    order = np.lexsort((ties.ravel(), size.ravel(), -pip.ravel()))[:blocks]
     chosen = np.zeros(blocks*m, bool)
     chosen[order] = True
     budget = np.zeros_like(pip)
@@ -61,7 +62,7 @@ def policies(pip, beta, z, n, r, ties):
             budget[i, s] = np.linalg.solve(r[i][np.ix_(s, s)]+.1*np.eye(len(s)),
                                            z[i, s]/np.sqrt(n))
     lead = np.zeros_like(pip)
-    top = np.lexsort((ties, -pip), axis=1)[:, 0]
+    top = np.lexsort((ties, size, -pip), axis=1)[:, 0]
     rows = np.arange(blocks)
     lead[rows, top] = z[rows, top]/np.sqrt(n)
     return dict(native=beta, budget=budget, lead=lead)

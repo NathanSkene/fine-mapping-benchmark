@@ -64,7 +64,7 @@ class Arena(unittest.TestCase):
 
     def test_architecture(self):
         rng = np.random.default_rng(3)
-        weight = np.where(np.arange(600) < 30, 20., 1.)
+        weight = np.where(np.arange(600) < 30, 20., 1.)*600/1170
         for name, count in (('sparse', 1), ('polygenic', 6.3)):
             x, kind = map(np.array, zip(*[population.effects(weight, name, 2e-4, rng)
                                           for _ in range(4000)]))
@@ -74,6 +74,11 @@ class Arena(unittest.TestCase):
             self.assertAlmostEqual((x[:, :30] != 0).sum()/(x != 0).sum(), 600/1170, delta=.03)
         large = (kind == 1).sum(1).mean()
         self.assertAlmostEqual(large/.3, 1, delta=.1)
+        # A block with twice the prior weight holds twice the causal variants.
+        rich = np.mean([(population.effects(2*weight, 'sparse', 2e-4, rng)[1] > 0).sum()
+                        for _ in range(4000)])
+        self.assertAlmostEqual(rich/2, 1, delta=.05)
+        self.assertFalse(population.effects(weight, 'empty', 2e-4, rng)[0].any())
         # Clustered marks keep the share and form runs.
         x = population.marks(400000, .05, 10, rng)
         self.assertAlmostEqual(x.mean(), .05, delta=.004)
@@ -181,6 +186,14 @@ class Arena(unittest.TestCase):
                            got['base']['recall_claimed10'][0])
         self.assertEqual(a['overconfident', 'excess_fdp'], 'pass')
 
+    def test_ties_go_to_larger_effects(self):
+        # An oracle is certain of every causal variant. Its short list must hold the big ones.
+        b = np.zeros((2, 80))
+        b[0, [5, 40, 70]] = .01, .02, .03
+        budget = score.policies((b != 0).astype(float), b, self.z[:2], self.n, self.r[:2],
+                                np.random.default_rng(1).random(b.shape))['budget']
+        np.testing.assert_array_equal(np.flatnonzero(budget[0]), [40, 70])
+
     def test_small_effects(self):
         """A small effect cannot cost a method rank, and calling it is not an error."""
         kind = self.data['kind'].copy()
@@ -259,7 +272,15 @@ class Arena(unittest.TestCase):
                 s.z.to_numpy().reshape(self.b.shape), self.n)], {})
             broken = 'test', lambda *_: 1/0
             needy = 'test', methods.learned(None, 'broken')
-            with mock.patch.dict(methods.METHODS, susie=stand_in, broken=broken, needy=needy):
+            seen = {}
+
+            def spy(role):
+                def f(s, *_):
+                    seen[role] = set(s)
+                    return s.z*0, s.z*0, {}
+                return role, f
+            with mock.patch.dict(methods.METHODS, susie=stand_in, broken=broken, needy=needy,
+                                 open=spy('plain'), told=spy('bound')):
                 for ld in ('exact', 'meta'):
                     # Left by an earlier success, and must not be read as this run's answer.
                     stale = root/'sparse-1'/ld/'broken.result'
@@ -267,16 +288,31 @@ class Arena(unittest.TestCase):
                     stale.write_text('pip,beta\n')
                     run.fit(root, 'sparse-1', ld, ['marginal', 'susie', 'broken', 'needy'], 1)
                     self.assertFalse(stale.exists())
+                run.fit(root, 'sparse-1', 'exact', ['open', 'told'], 1)
+                # A trait with no signal still scores, on false calls alone.
+                run.simulate(root, 'empty', 1)
+                run.fit(root, 'empty-1', 'exact', ['marginal', 'susie'], 1)
                 run.summarise(root, boots=20)
+                # An arm that was never run stops the pooling. It is not left out quietly.
+                (root/'empty-1/exact/marginal.json').rename(root/'kept')
+                run.simulate(root, 'empty', 2)
+                run.fit(root, 'empty-2', 'exact', ['marginal', 'susie'], 1)
+                with self.assertRaisesRegex(ValueError, 'empty-1/exact: marginal'):
+                    run.summarise(root, boots=20)
+            self.assertEqual(seen['bound']-seen['plain'], {'weight', 'wrong'})
             full, part = [pd.read_csv(root/f'sparse-1/{x}/scan.csv').z for x in ('exact', 'meta')]
             self.assertAlmostEqual((full != part).mean(), run.MISSING, delta=.02)
-            pooled = pd.read_csv(root/'pooled.csv').set_index(['ld', 'method'])
+            pooled = pd.read_csv(root/'pooled.csv').set_index(['architecture', 'ld', 'method'])
+            self.assertTrue(np.isnan(pooled.ap['empty', 'exact', 'susie']))
+            self.assertLessEqual(pooled.false_90['empty', 'exact', 'susie'], 2)
+            pooled = pooled.loc['sparse']
+            self.assertEqual(pooled.refused['exact', 'needy'], 1)
             self.assertEqual(pooled.failed['exact', 'broken'], 1)
             self.assertLess(pooled.ap_gain_high['exact', 'broken'], 0)
             t = pd.read_csv(root/'leaderboard.csv')
-            t = t[t.ld == 'exact'].set_index('method')
+            t = t[(t.ld == 'exact') & (t.cell == 'sparse-1')].set_index('method')
             self.assertEqual(t.status.to_dict(), dict(
-                marginal='ok', susie='ok', broken='failed', needy='failed'))
+                marginal='ok', susie='ok', broken='failed', needy='refused', open='ok', told='ok'))
             self.assertIn('needs the broken fit', t.reason['needy'])
             self.assertIn('ZeroDivisionError', t.reason['broken'])
             self.assertTrue(np.isnan(t.miscalibration['marginal']))

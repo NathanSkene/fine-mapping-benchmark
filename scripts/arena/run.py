@@ -1,7 +1,7 @@
 """Powered cross-method arena. Same scans, same LD, every method.
 
 run.py panel ROOT --bfile PREFIX --samples TABLE [--blocks 200]
-run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic]
+run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic|empty]
 run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta --methods susie,fb,...
 run.py score ROOT
 """
@@ -88,6 +88,7 @@ def simulate(root, architecture, seed):
     (b, z), kind = np.zeros((2, len(r), BLOCK)), np.zeros((len(r), BLOCK), int)
     d['mark'] = population.marks(len(d), MARK, 10 if architecture == 'clustered' else 1, rng)
     d['weight'] = np.where(d.mark, ENRICHMENT, 1.)
+    d['weight'] /= d.weight.mean()
     d['wrong'] = d.groupby('block').weight.transform(lambda x: rng.permutation(x))
     for i in range(len(r)):
         w = d.weight.to_numpy()[i*BLOCK:(i+1)*BLOCK]
@@ -97,8 +98,10 @@ def simulate(root, architecture, seed):
     count = sum(c for c, _ in population.PARTS[architecture])
     (cell/'architecture.json').write_text(json.dumps(dict(
         fraction=count/BLOCK, budget=len(r)*H2/GENOME)))
-    d['z'], d['n'] = z.ravel(), N
-    d.to_csv(cell/'scan.csv', index=False)
+    # Methods read scan.csv. Only bound arms are handed settings.csv.
+    d[['weight', 'wrong']].to_csv(cell/'settings.csv', index=False)
+    d.drop(columns=['weight', 'wrong']).assign(z=z.ravel(), n=N).to_csv(
+        cell/'scan.csv', index=False)
 
 
 def matrices(root, ld):
@@ -119,7 +122,7 @@ def view(root, cell, ld):
 
 
 def fit(root, cell, ld, names, threads):
-    from methods import METHODS
+    from methods import METHODS, Refused
     out = root/cell/ld
     out.mkdir(exist_ok=True)
     if not (out/'scan.csv').exists():
@@ -135,7 +138,11 @@ def fit(root, cell, ld, names, threads):
         for old in ('result', 'snpRes'):  # A failed rerun must not leave the last answer behind.
             (out/f'{name}.{old}').unlink(missing_ok=True)
         try:
-            pip, beta, notes = METHODS[name][1](scan, matrices(root, ld), out, threads)
+            role, method = METHODS[name]
+            given = scan
+            if role == 'bound':
+                given = pd.concat([scan, pd.read_csv(root/cell/'settings.csv')], axis=1)
+            pip, beta, notes = method(given, matrices(root, ld), out, threads)
             d = pd.DataFrame(dict(pip=np.asarray(pip), beta=np.asarray(beta)))
             if len(d) != len(scan) or not np.isfinite(d).all().all() or not d.pip.between(
                     0, 1+1e-9).all():
@@ -143,7 +150,8 @@ def fit(root, cell, ld, names, threads):
             d.assign(pip=d.pip.clip(0, 1)).to_csv(out/f'{name}.result', index=False)
             record['notes'] = json.dumps(notes)
         except Exception as e:
-            record.update(status='failed', reason=f'{type(e).__name__}: {e}'[:300])
+            record.update(status='refused' if isinstance(e, Refused) else 'failed',
+                          reason=f'{type(e).__name__}: {e}'[:300])
         record['seconds'] = round(time.time()-start, 1)
         (out/f'{name}.json').write_text(json.dumps(record))
         print(record, flush=True)
@@ -190,7 +198,7 @@ def assess(job):
     for file in sorted(folder.glob('*.json')):
         rec = json.loads(file.read_text())
         name = rec['method']
-        # A failed method made no calls. It scores as an abstention and keeps its row.
+        # Without an answer a method made no calls. It scores as an abstention and keeps its row.
         pip, beta = np.zeros((2, *b.shape))
         if rec['status'] == 'ok':
             d = pd.read_csv(folder/f'{name}.result')
@@ -199,13 +207,13 @@ def assess(job):
         native[name] = parts, scores['native']
         if name == 'marginal':
             m.update({q: np.full(boots+1, np.nan) for q in score.POSTERIOR})
-        if name == base and folder.name == 'exact' and rec['status'] == 'ok':
+        if name == base and folder.name == 'exact' and rec['status'] == 'ok' and b.any():
             audit = planted(root, pip, beta, data, boot).assign(cell=folder.parent.name)
         rows.append(rec | dict(role=METHODS.get(name, ('test',))[0]) |
                     {q: v[0] for q, v in m.items()})
         draws[name] = m
     # Held-out people needed to tell each method from the base by prediction.
-    for rec in rows if base in native else ():
+    for rec in rows if base in native and b.any() else ():
         for suffix, mat in (('', exact), ('_shift', shift)):
             (p, w), (q, v) = native[rec['method']], native[base]
             rec['people_to_separate'+suffix] = score.cohort(
@@ -225,11 +233,14 @@ def summarise(root, base='susie', boots=500, workers=1):
     pooled = []
     for key in sorted({(d[0].split('-')[0], d[1]) for d in done}):
         runs = [d for d in done if (d[0].split('-')[0], d[1]) == key]
+        gaps = [f'{d[0]}/{d[1]}: {name}' for d in runs for name in
+                {base}.union(*[x[3] for x in runs])-set(d[3])]
+        if gaps:  # Never average a method over fewer scans than its rivals.
+            raise ValueError(f'arms not run: {sorted(gaps)}')
         for name in runs[0][3]:
-            if not all(name in d[3] and base in d[3] for d in runs):
-                continue
-            row = dict(architecture=key[0], ld=key[1], method=name, seeds=len(runs), failed=sum(
-                x['status'] != 'ok' for d in runs for x in d[2] if x['method'] == name))
+            row = dict(architecture=key[0], ld=key[1], method=name, seeds=len(runs), **{
+                s: sum(x['status'] == s for d in runs for x in d[2] if x['method'] == name)
+                for s in ('refused', 'failed')})
             row['role'] = next(x['role'] for x in runs[0][2] if x['method'] == name)
             for q in runs[0][3][name]:
                 f = np.sum if q.endswith('_90') else np.mean

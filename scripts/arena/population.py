@@ -11,7 +11,8 @@ import numpy as np
 
 SCALE = 1e6  # bp
 # Expected causal variants per block and their share of the block heritability.
-PARTS = {'sparse': [(1., 1.)], 'polygenic': [(.3, .5), (6., .5)], 'clustered': [(1., 1.)]}
+PARTS = {'sparse': [(1., 1.)], 'polygenic': [(.3, .5), (6., .5)], 'clustered': [(1., 1.)],
+         'empty': []}
 
 
 def decay(pos):
@@ -55,8 +56,11 @@ def reference(g, pos, n, rng):
 
 
 def effects(weight, architecture, budget, rng):
-    """Standardised effects for one block, and their class: 1 large, 2 small, 0 none."""
-    m, p = len(weight), weight/weight.sum()
+    """Standardised effects for one block, and their class: 1 large, 2 small, 0 none.
+
+    weight is relative to the genome mean, so a block rich in marks holds more causal variants.
+    """
+    m, p = len(weight), weight/len(weight)
     b, kind = np.zeros(m), np.zeros(m, int)
     for label, (count, share) in enumerate(PARTS[architecture], 1):
         hit = rng.random(m) < np.minimum(1, count*p)
