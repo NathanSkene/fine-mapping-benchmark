@@ -1,0 +1,265 @@
+"""Powered cross-method arena. Same scans, same LD, every method.
+
+run.py panel ROOT --bfile PREFIX --samples TABLE [--blocks 200]
+run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic]
+run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta --methods susie,fb,...
+run.py score ROOT
+"""
+import argparse
+import json
+from multiprocessing import Pool
+import os
+from pathlib import Path
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+import decoys
+import population
+import score
+
+BLOCK, GENOME, H2, N = 600, 2304, .5, 100_000
+REFERENCES = (4000, 500)
+MARK, ENRICHMENT = .05, 20.
+MISSING = .25  # share of variants absent from one cohort in the meta condition
+
+
+def build(job):
+    """Known and sampled LD for one block. Seeded per block, so worker count is irrelevant."""
+    root, b, own, other, pos = job
+    own, other = [np.where(np.isnan(x), np.nanmean(x, 0), x) for x in (own, other)]
+    ld = {k: np.load(root/f'ld-{k}.npy', mmap_mode='r+') for k in ('exact', *REFERENCES, 'shift')}
+    ld['exact'][b], sd = population.exact(own, pos)
+    r, sd2 = population.exact(other, pos)
+    # Covariance of discovery-standardised genotypes in the shifted population.
+    ld['shift'][b] = r*np.outer(sd2/sd, sd2/sd)
+    for k in REFERENCES:
+        ld[k][b] = population.reference(own, pos, k, np.random.default_rng([20261228, k, b]))
+
+
+def panel(root, bfile, samples, blocks, workers, discovery='EUR', shift='EAS'):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'genome'))
+    from prepare import read_bed, unpack
+    root.mkdir(parents=True)
+    fam = pd.read_csv(f'{bfile}.fam', sep=r'\s+', header=None, dtype=str)
+    who = pd.read_csv(samples, sep='\t', dtype=str).set_index('sample.ID')['Super Population']
+    group = who.reindex(fam[1]).to_numpy()
+    bim = pd.read_csv(f'{bfile}.bim', sep=r'\s+', header=None)
+    raw = read_bed(Path(f'{bfile}.bed'), len(fam), len(bim))
+    # Equal spacing over the autosomes, skipping HLA and leaving room at chromosome ends.
+    window = 4*BLOCK
+    left = bim.groupby(0).cumcount(ascending=False).to_numpy()
+    ok = np.flatnonzero((bim[0] <= 22) & (left >= window) &
+                        ~((bim[0] == 6) & bim[3].between(22e6, 34e6)))
+    starts = ok[np.linspace(0, len(ok)-1, blocks).astype(int)]
+    for k in ('exact', *REFERENCES, 'shift'):
+        np.lib.format.open_memmap(root/f'ld-{k}.npy', 'w+', float, (blocks, BLOCK, BLOCK))
+    sites = []
+
+    def jobs():
+        for b, first in enumerate(starts):
+            g = unpack(np.asarray(raw[first:first+window]), np.arange(len(fam))).astype(float)
+            g[g < 0] = np.nan
+            own, other = g[group == discovery], g[group == shift]
+            f = np.nanmean(own, 0)/2
+            use = np.flatnonzero(np.minimum(f, 1-f) >= .01)[:BLOCK]
+            if len(use) != BLOCK:
+                raise ValueError(f'too few common variants in block {b}')
+            pos = bim[3].iloc[first+use].to_numpy(float)
+            sites.append(pd.DataFrame(dict(snp=[f'b{b}v{j}' for j in range(BLOCK)], block=b,
+                                           chrom=bim[0].iloc[first], pos=pos.astype(int),
+                                           freq=f[use])))
+            yield root, b, own[:, use], other[:, use], pos
+    with Pool(workers) as pool:
+        for _ in pool.imap_unordered(build, jobs()):
+            pass
+    pd.concat(sites).to_csv(root/'sites.csv', index=False)
+    (root/'panel.json').write_text(json.dumps(dict(discovery=discovery, shift=shift,
+        people=int((group == discovery).sum()), blocks=blocks, scale=population.SCALE)))
+
+
+def simulate(root, architecture, seed):
+    cell = root/f'{architecture}-{seed}'
+    cell.mkdir()
+    d, r = pd.read_csv(root/'sites.csv'), np.load(root/'ld-exact.npy', mmap_mode='r')
+    rng = np.random.default_rng([seed, list(population.PARTS).index(architecture)])
+    (b, z), kind = np.zeros((2, len(r), BLOCK)), np.zeros((len(r), BLOCK), int)
+    d['mark'] = population.marks(len(d), MARK, 10 if architecture == 'clustered' else 1, rng)
+    d['weight'] = np.where(d.mark, ENRICHMENT, 1.)
+    d['wrong'] = d.groupby('block').weight.transform(lambda x: rng.permutation(x))
+    for i in range(len(r)):
+        w = d.weight.to_numpy()[i*BLOCK:(i+1)*BLOCK]
+        b[i], kind[i] = population.effects(w, architecture, H2/GENOME, rng)
+        z[i] = population.scan(r[i], b[i], N, rng)
+    np.savez(cell/'truth.npz', b=b, kind=kind)
+    count = sum(c for c, _ in population.PARTS[architecture])
+    (cell/'architecture.json').write_text(json.dumps(dict(
+        fraction=count/BLOCK, budget=len(r)*H2/GENOME)))
+    d['z'], d['n'] = z.ravel(), N
+    d.to_csv(cell/'scan.csv', index=False)
+
+
+def matrices(root, ld):
+    return root/f"ld-{'exact' if ld == 'meta' else ld}.npy"
+
+
+def view(root, cell, ld):
+    """The scan a method sees in one condition."""
+    d = pd.read_csv(root/cell/'scan.csv')
+    if ld == 'meta':
+        architecture, seed = cell.split('-')
+        rng = np.random.default_rng([int(seed), list(population.PARTS).index(architecture), 1])
+        gone = np.where(rng.random(len(d)) < MISSING, rng.choice([-1, 1], len(d)), 0)
+        z, r = d.z.to_numpy().reshape(-1, BLOCK), np.load(matrices(root, ld), mmap_mode='r')
+        d['z'] = np.concatenate([population.meta(z[i], r[i], g, rng)
+                                 for i, g in enumerate(gone.reshape(z.shape))])
+    return d
+
+
+def fit(root, cell, ld, names, threads):
+    from methods import METHODS
+    out = root/cell/ld
+    out.mkdir(exist_ok=True)
+    if not (out/'scan.csv').exists():
+        # Parallel fits share this file, so it must appear complete or not at all.
+        part = out/f'scan.{os.getpid()}'
+        view(root, cell, ld).to_csv(part, index=False)
+        part.replace(out/'scan.csv')
+    scan = pd.read_csv(out/'scan.csv')
+    if len(scan) != len(np.load(matrices(root, ld), mmap_mode='r'))*BLOCK:
+        raise ValueError('truncated scan')
+    for name in names:
+        start, record = time.time(), dict(cell=cell, ld=ld, method=name, status='ok', reason='')
+        try:
+            pip, beta, notes = METHODS[name][1](scan, matrices(root, ld), out, threads)
+            d = pd.DataFrame(dict(pip=np.asarray(pip), beta=np.asarray(beta)))
+            if len(d) != len(scan) or not np.isfinite(d).all().all() or not d.pip.between(
+                    0, 1+1e-9).all():
+                raise ValueError('incomplete or invalid output')
+            d.assign(pip=d.pip.clip(0, 1)).to_csv(out/f'{name}.result', index=False)
+            record['notes'] = json.dumps(notes)
+        except Exception as e:
+            record.update(status='failed', reason=f'{type(e).__name__}: {e}'[:300])
+        record['seconds'] = round(time.time()-start, 1)
+        (out/f'{name}.json').write_text(json.dumps(record))
+        print(record, flush=True)
+
+
+def planted(root, pip, beta, data, boot):
+    """Decoys built from one real method, and the size of cohort that separates them."""
+    rng, causal, n = np.random.default_rng(5), data['kind'] > 0, len(pip)
+
+    def each(f):
+        return map(np.array, zip(*[f(i) for i in range(n)]))
+    arms = dict(
+        base=(pip, beta), oracle=decoys.oracle(data['b']),
+        swap=each(lambda i: decoys.swap(pip[i], beta[i], causal[i], data['r'][i])),
+        swap_quarter=each(
+            lambda i: decoys.swap(pip[i], beta[i], causal[i], data['r'][i], .25, rng)),
+        shuffle=each(lambda i: decoys.shuffle(pip[i], beta[i], rng)),
+        overconfident=decoys.overconfident(pip, beta))
+    arms = {k: score.evaluate(*v, data, boot) for k, v in arms.items()}
+    a, need = score.audit({k: v[0] for k, v in arms.items()}), {}
+    for x, y in {*zip(a.better, a.worse)}:
+        for suffix, mat in (('', data['r']), ('_shift', data['shift'])):
+            for name in ('native', 'budget', 'lead'):
+                wx, wy = arms[x][2][name], arms[y][2][name]
+                cross = sum(p @ m @ q for p, m, q in zip(wx, mat, wy))
+                need[x, y, f'r2_{name}{suffix}'] = score.cohort(
+                    arms[x][1][name+suffix], arms[y][1][name+suffix], cross, H2)
+    return a.assign(people_needed=[need.get(k) for k in zip(a.better, a.worse, a.metric)])
+
+
+def assess(job):
+    """Score one condition of one scan."""
+    root, folder, base, boots = job
+    from methods import METHODS
+    exact, shift, ref = [np.load(p, mmap_mode='r') for p in (
+        root/'ld-exact.npy', root/'ld-shift.npy', matrices(root, folder.name))]
+    truth, scan = np.load(folder.parent/'truth.npz'), pd.read_csv(folder/'scan.csv')
+    b = truth['b']
+    data = dict(b=b, kind=truth['kind'], z=scan.z.to_numpy().reshape(b.shape), n=N, r=exact,
+                shift=shift, ref=ref)
+    data['rivals'] = score.rivals(data)
+    boot, rows, draws, audit = score.resamples(len(b), boots), [], {}, None
+    native = {}
+    for file in sorted(folder.glob('*.json')):
+        rec = json.loads(file.read_text())
+        name = rec['method']
+        # A failed method made no calls. It scores as an abstention and keeps its row.
+        pip, beta = np.zeros((2, *b.shape))
+        if rec['status'] == 'ok':
+            d = pd.read_csv(folder/f'{name}.result')
+            pip, beta = [d[c].to_numpy().reshape(b.shape) for c in ('pip', 'beta')]
+        m, parts, scores = score.evaluate(pip, beta, data, boot)
+        native[name] = parts, scores['native']
+        if name == 'marginal':
+            m.update({q: np.full(boots+1, np.nan) for q in score.POSTERIOR})
+        if name == base and folder.name == 'exact' and rec['status'] == 'ok':
+            audit = planted(root, pip, beta, data, boot).assign(cell=folder.parent.name)
+        rows.append(rec | dict(role=METHODS.get(name, ('test',))[0]) |
+                    {q: v[0] for q, v in m.items()})
+        draws[name] = m
+    # Held-out people needed to tell each method from the base by prediction.
+    for rec in rows if base in native else ():
+        for suffix, mat in (('', exact), ('_shift', shift)):
+            (p, w), (q, v) = native[rec['method']], native[base]
+            rec['people_to_separate'+suffix] = score.cohort(
+                p['native'+suffix], q['native'+suffix],
+                sum(x @ y @ z for x, y, z in zip(w, mat, v)), H2)
+    return folder.parent.name, folder.name, rows, draws, audit
+
+
+def summarise(root, base='susie', boots=500, workers=1):
+    jobs = [(root, f, base, boots) for f in sorted(root.glob('*-*/*')) if f.is_dir()
+            and (f.parent/'truth.npz').exists()]
+    with Pool(workers) as pool:
+        done = pool.map(assess, jobs, chunksize=1) if workers > 1 else [assess(j) for j in jobs]
+    pd.DataFrame([x for d in done for x in d[2]]).to_csv(root/'leaderboard.csv', index=False)
+    pd.concat([d[4] for d in done if d[4] is not None]).to_csv(root/'audit.csv', index=False)
+    # Seeds share LD blocks, so one block resample is applied to every seed before averaging.
+    pooled = []
+    for key in sorted({(d[0].split('-')[0], d[1]) for d in done}):
+        runs = [d for d in done if (d[0].split('-')[0], d[1]) == key]
+        for name in runs[0][3]:
+            if not all(name in d[3] and base in d[3] for d in runs):
+                continue
+            row = dict(architecture=key[0], ld=key[1], method=name, seeds=len(runs), failed=sum(
+                x['status'] != 'ok' for d in runs for x in d[2] if x['method'] == name))
+            row['role'] = next(x['role'] for x in runs[0][2] if x['method'] == name)
+            for q in runs[0][3][name]:
+                f = np.sum if q.endswith('_90') else np.mean
+                mine, theirs = [f([d[3][k][q] for d in runs], 0) for k in (name, base)]
+                row[q] = mine[0]
+                if q in (score.PRIMARY, 'beats_tag') and name != base:
+                    row[q+'_gain'], row[q+'_gain_low'], row[q+'_gain_high'] = score.contrast(
+                        {q: mine}, {q: theirs}, q)
+            pooled.append(row)
+    pd.DataFrame(pooled).to_csv(root/'pooled.csv', index=False)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument('step', choices=['panel', 'simulate', 'fit', 'score'])
+    cli.add_argument('root', type=Path)
+    cli.add_argument('--bfile')
+    cli.add_argument('--samples')
+    cli.add_argument('--blocks', type=int, default=200)
+    cli.add_argument('--seed', type=int)
+    cli.add_argument('--architecture', default='sparse', choices=list(population.PARTS))
+    cli.add_argument('--cell')
+    cli.add_argument('--ld', default='exact')
+    cli.add_argument('--methods', default='marginal,susie')
+    cli.add_argument('--threads', type=int, default=3)
+    a = cli.parse_args()
+    if a.step == 'panel':
+        panel(a.root, a.bfile, a.samples, a.blocks, a.threads)
+    elif a.step == 'simulate':
+        simulate(a.root, a.architecture, a.seed)
+    elif a.step == 'fit':
+        fit(a.root, a.cell, a.ld, a.methods.split(','), a.threads)
+    else:
+        summarise(a.root, workers=a.threads)

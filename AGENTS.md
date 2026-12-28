@@ -22,3 +22,8 @@ For paired dense studies pin the reference and sparse posterior revisions.
 Preserve the original registration, record the discovery provenance of
 relative odds and verify the candidate receipt before scoring. Check both
 fixed-budget hits and false/true calls, retaining zero-call arms.
+
+For scripts/arena run python scripts/arena/test.py. Every method reads the same
+scan and LD files. Arms that receive simulation settings are bounds, not
+competitors. Report a metric only where the decoy audit passes. Tune on seeds 1-9
+and leave assessment seeds for one run with every arm kept.
