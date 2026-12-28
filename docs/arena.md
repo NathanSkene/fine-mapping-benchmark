@@ -144,3 +144,49 @@ with someone outside them, as in the [prospective rounds](prospective-rounds.md)
   imputation or per-variant sample size will be worse.
 - It does not rank methods on real traits. That needs replication in held-out
   people from the same cohort.
+
+### Known coverage in meta-analysis
+
+Keep the original `meta` condition as a stress test with hidden coverage.
+In a fresh round add the paired `covered` condition. From the same
+simulation folder, run these steps once per cell before parallel fitting.
+
+    python scripts/arena/run.py cover "$ROOT" --cell sparse-1
+    python scripts/arena/run.py fit "$ROOT" --cell sparse-1 --ld covered --methods marginal,fb,susie
+    python scripts/arena/run.py fit "$ROOT" --cell sparse-1 --ld meta --methods marginal,fb,susie
+
+Use absolute paths. The two runs share the observed scores. Only the
+covered run receives the membership counts. The transform uses the
+shared LD and cohort design without reading effect sizes or causal labels.
+Each independent cohort contributes either its full size or zero per
+marker. Overlapping cohorts, varying effects across populations and
+unknown or rank-deficient LD require a different analysis. Do not infer
+sample overlap from sample sizes alone.
+
+Let D contain the square roots of observed sample sizes on its diagonal.
+The rows of W contain square roots of each marker's cohort shares. Scores
+have design A = D R and noise covariance C = R elementwise multiplied by
+W Wᵀ. The signal still includes effects of unobserved causal markers in
+the contributing cohorts. Correcting just the noise covariance is insufficient.
+
+    H = Aᵀ solve(C, A)
+    h = Aᵀ solve(C, z)
+    S = diag(sqrt(diag(H)))
+
+The covered directory retains observed.csv with per-marker n and cohort
+counts. The adapters receive the same scan.csv with normalized score
+S⁻¹ h, information diagonal, observed_n and a reference n, together with
+ld-covered.npy containing S⁻¹ H S⁻¹. FB uses the information diagonal
+directly (requires score-information support). All scalar-size methods
+fit on the equivalent reference scale. Their posterior mean effects are
+multiplied by sqrt(n / information) to return to the original standardized
+units. This changes the interpretation of those methods' effect priors.
+Their internal approximations, including RSS adjustments and GCTB eigen
+truncation, still apply. Compare within-method changes alongside coverage.
+
+The optional `fb_external` sensitivity uses the earlier dense-panel
+fraction 0.001 and per-marker variance budget 0.30 / 1376177, including on
+empty scans. It cannot demonstrate that the architecture was identified.
+Keep refusals separate. Use the decoy audit by cell **and** LD condition
+before interpreting any rankings. Exact counts on known truth serve as
+diagnostics independently of ranking.

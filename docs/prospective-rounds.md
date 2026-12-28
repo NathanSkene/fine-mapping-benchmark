@@ -231,3 +231,10 @@ posterior mass, attribution of true and false calls and threshold-free
 prediction at matching budgets. Do not treat a low call count as evidence
 of calibration. Summarise seeds first, keeping alternative methods, LD
 modes, marker density and simulation scenarios distinct.
+
+### Cohort coverage
+
+A paired meta-analysis round must fix marker coverage and the membership
+information released to every method before drawing new assessment seeds.
+Keep hidden and known-coverage scores separate, preserve refusals and
+record exact calls on nulls. See [the arena design](arena.md#known-coverage-in-meta-analysis).

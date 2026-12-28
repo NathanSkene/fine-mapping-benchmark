@@ -31,3 +31,7 @@ For scripts/arena run python scripts/arena/test.py. Every method reads the same
 scan and LD files. Arms that receive simulation settings are bounds, not
 competitors. Report a metric only where the decoy audit passes. Tune on seeds 1-9
 and leave assessment seeds for one run with every arm kept.
+For cohort coverage verify the raw score identity across conditions, the
+direct Gaussian likelihood, marker order and returned coefficient scale.
+Keep the mask hidden in meta and shared in covered. Validate each LD
+condition against its own decoys. Never infer overlap from sample totals.
