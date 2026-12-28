@@ -7,6 +7,10 @@ individual records and output tables outside Git. Preserve the full registration
 grid and failed attempts. Never use assessor objects or outcomes for method selection.
 Scientific changes require a new round and fresh targets.
 
+For GCTB run audits use the independent-seed tests in scripts/arena/test.py.
+Check marker coverage, allele alignment, common inputs and settings. Keep
+the primary prediction separate from exploratory averages.
+
 For scripts/genome run python scripts/genome/test.py and syntax-check the
 shell and PBS files. Use fresh private run directories, verify the input
 release ledger on the analysis host and keep every failed arm visible.

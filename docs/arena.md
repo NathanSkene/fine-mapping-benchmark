@@ -1,5 +1,8 @@
 # Powered cross-method arena
 
+For sensitivity to independent GCTB runs see the
+[chain audit](gctb-chain-audit.md). Preserve the original predictions.
+
 `scripts/arena` answers one question: given the same high-power scan and the same
 LD, which method finds the causal variants? It also tests the metrics, because a
 metric that cannot tell a causal variant from its neighbour cannot rank methods.
