@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import warnings
 from unittest import mock
 
 import numpy as np
@@ -14,6 +15,7 @@ import assess
 import decoys
 import methods
 import population
+import receipts
 import run
 import score
 
@@ -407,6 +409,145 @@ class Arena(unittest.TestCase):
             self.assertEqual(t.true_90['broken'], 0)
             self.assertNotIn('truth', json.dumps(list(pd.read_csv(root/'sparse-1/scan.csv'))))
 
+
+
+class TestScoringIntegrity(unittest.TestCase):
+    """A tiny panel with an analytic signal and a second, null block."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = root = Path(self.temp.name)
+        self.out = out = root/'sparse-1'/'exact'
+        out.mkdir(parents=True)
+        for name in ('exact', 'shift'):
+            np.save(root/f'ld-{name}.npy', np.tile(np.eye(4), (2, 1, 1)))
+        sites = pd.DataFrame(dict(snp=list('abcdefgh'), chrom=[1]*4+[2]*4,
+                                  pos=np.arange(8), block=[0]*4+[1]*4))
+        sites.to_csv(root/'sites.csv', index=False)
+        sites.assign(n=run.N, z=np.arange(1., 9.)).to_csv(out/'scan.csv', index=False)
+        b = np.zeros((2, 4))
+        b[0, 0] = .03
+        np.savez(out.parent/'truth.npz', b=b, kind=(b != 0).astype(int))
+        self.job = root, out, 'susie', 12
+        self.result = out/'marginal.result'
+        self.receipt = out/'marginal.json'
+        run.fit(root, 'sparse-1', 'exact', ['marginal'], 1)
+
+    def test_refusal_and_failure_never_nominate_markers(self):
+        def refuse(*args):
+            raise methods.Refused('cannot estimate')
+        with mock.patch.dict(methods.METHODS, no=('test', refuse), crash=('test', lambda *_: 1/0)):
+            run.fit(self.root, 'sparse-1', 'exact', ['no', 'crash'], 1)
+            rows = {r['method']: r for r in run.assess(self.job)[2]}
+        self.assertEqual((rows['no']['status'], rows['crash']['status']), ('refused', 'failed'))
+        for name in ('no', 'crash'):
+            for p in ('native', 'lead', 'budget'):
+                for suffix in ('', '_shift'):
+                    self.assertEqual(rows[name]['r2_'+p+suffix], 0)
+        # Positive z at every marker makes any tie-break assign nonzero weights.
+        with mock.patch.object(score, 'policies', side_effect=AssertionError):
+            b = np.array([[.1, 0.]])
+            x = np.zeros_like(b)
+            r = np.eye(2)[None]
+            data = dict(kind=np.array([[1, 0]]), b=b, r=r, shift=r, ref=r, z=b+1, n=run.N)
+            data['rivals'] = score.rivals(data)
+            _, _, scores = score.evaluate(x, x, data, np.ones((1, 1)), abstained=True)
+            self.assertTrue(all(not v.any() for v in scores.values()))
+            with self.assertRaises(ValueError):
+                score.evaluate(x, b, data, np.ones((1, 1)), abstained=True)
+        (self.out/'no.result').write_bytes(self.result.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            run.assess(self.job)
+
+    def test_null_draw_has_no_recall_or_prediction_target(self):
+        b = np.array([[.1, 0.], [0., 0.]])
+        r = np.tile(np.eye(2), (2, 1, 1))
+        data = dict(kind=(b != 0).astype(int), b=b, r=r, shift=r, ref=r, z=b+1, n=run.N)
+        data['rivals'] = score.rivals(data)
+        boot = np.array([[1., 1.], [0., 2.]])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            for abstained in (True, False):
+                x = np.zeros_like(b) if abstained else b
+                m = score.evaluate((x != 0).astype(float), x, data, boot, abstained=abstained)[0]
+                for key in ('recall_claimed10', 'r2_native', 'r2_lead', 'r2_budget_shift'):
+                    self.assertTrue(np.isnan(m[key][1]), key)
+                self.assertEqual(m['recall_claimed10'][0], int(not abstained))
+                d, lo, hi = score.contrast(m, m, 'ap')
+                self.assertEqual(d, 0.)
+                self.assertTrue(np.isnan(lo) and np.isnan(hi))
+
+    def test_scan_identity_and_order(self):
+        scan = self.out/'scan.csv'
+        original = scan.read_bytes()
+        panel = pd.read_csv(scan)
+        panel.iloc[::-1].to_csv(scan, index=False)
+        with self.assertRaisesRegex(ValueError, 'marker order'):
+            run.assess(self.job)
+        panel.assign(z=0.).to_csv(scan, index=False)
+        with self.assertRaisesRegex(ValueError, 'scan or receipt'):
+            run.assess(self.job)
+        scan.write_bytes(original)
+        rec = json.loads(self.receipt.read_text())
+        for field in ('cell', 'method', 'ld', 'status'):
+            self.receipt.write_text(json.dumps({**rec, field: 'other'}))
+            with self.assertRaisesRegex(ValueError, 'identity or status'):
+                run.assess(self.job)
+
+    def test_result_identity_and_values(self):
+        d = pd.read_csv(self.result)
+        self.result.write_text(self.result.read_text()+'\n')
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            run.assess(self.job)
+        # The schema must reject malformed files even with a matching checksum.
+        rec = json.loads(self.receipt.read_text())
+        for altered in (d[::-1], d.iloc[1:], d.assign(pip=2), d.assign(beta=np.inf)):
+            altered.to_csv(self.result, index=False)
+            rec['result_sha256'] = receipts.digest(self.result.read_bytes())
+            self.receipt.write_text(json.dumps(rec))
+            with self.assertRaisesRegex(ValueError, 'invalid result'):
+                run.assess(self.job, allow_legacy=True)
+
+    def test_legacy_is_explicit(self):
+        rec = json.loads(self.receipt.read_text())
+        for key in ('format', 'scan_sha256', 'result_sha256'):
+            rec.pop(key)
+        self.receipt.write_text(json.dumps(rec))
+        pd.read_csv(self.result)[['pip', 'beta']].to_csv(self.result, index=False)
+        with self.assertRaisesRegex(ValueError, 'allow-legacy'):
+            run.assess(self.job)
+        self.assertEqual(run.assess(self.job, allow_legacy=True)[2][0]['status'], 'ok')
+
+    def test_plain_answer_cannot_change_after_learning(self):
+        with mock.patch.dict(methods.METHODS, susie=('plain', methods.marginal),
+                             susie_learned=('learned', methods.marginal)):
+            run.fit(self.root, 'sparse-1', 'exact', ['susie', 'susie_learned'], 1)
+            (self.out/'susie.result').write_bytes(self.result.read_bytes()+b'\n')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                run.assess(self.job)
+            run.fit(self.root, 'sparse-1', 'exact', ['susie_learned'], 1)
+            rec = json.loads((self.out/'susie_learned.json').read_text())
+            self.assertEqual(rec['status'], 'failed')
+            self.assertIn('checksum', rec['reason'])
+            run.fit(self.root, 'sparse-1', 'exact', ['susie', 'susie_learned'], 1)
+            with mock.patch.dict(methods.METHODS, susie=('plain', lambda s, *_: (s.z*0, s.z, {}))):
+                run.fit(self.root, 'sparse-1', 'exact', ['susie'], 1)
+            with self.assertRaisesRegex(ValueError, 'plain fit changed'):
+                run.assess(self.job)
+
+    def test_frozen_grid_catches_missing_cell_before_publish(self):
+        path = self.root/'grid.csv'
+        path.write_text('cell,ld,method\nsparse-1,exact,marginal\n')
+        run.summarise(self.root, base='marginal', boots=10, expected_grid=path)
+        old = {p: p.read_bytes() for p in self.root.glob('*.csv') if p != path}
+        for row, error in [('sparse-2,exact,marginal', 'missing'), ('sparse-1,exact,marginal',
+                                                                  'unique')]:
+            path.write_text('cell,ld,method\nsparse-1,exact,marginal\n'+row+'\n')
+            with self.assertRaisesRegex(ValueError, error):
+                run.summarise(self.root, base='marginal', boots=10, expected_grid=path)
+            for p, b in old.items():
+                self.assertEqual(p.read_bytes(), b)
 
 
 class TestCoverage(unittest.TestCase):
