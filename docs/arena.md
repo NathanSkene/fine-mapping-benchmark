@@ -41,10 +41,31 @@ real people but too few of them (N=478) for any fine-mapping method to have powe
 | plain | susie, susieinf | susieR and the SuSiE-inf author source, L=10 |
 | plain | sbayesr | GCTB without the annotation |
 | plain | fb | the diffuse sampler in the Functional BEATRICE repository, own scale estimate, annotation not read. It is a spike-and-slab Gibbs sampler, not the published neural model |
-| learned | susie_learned, fb_learned | the same, with enrichment estimated by this arena from the plain fit on other chromosomes |
+| learned | susie_learned, fb_shared | the same relative enrichment from plain block-local SuSiE on other chromosomes |
+| learned | fb_learned | historical self-weighted FB, subject to feedback through other folds |
 | learned | sbayesrc, gwfm | GCTB, learning the annotation jointly |
 | bound | susie_true, susie_wrong | SuSiE given the true prior weights, or those weights shuffled |
 | bound | fb_given, fb_true | Functional BEATRICE given the simulated causal fraction and variance, then the true weights as well |
+
+For a matched annotation comparison, fit `susie,susie_learned,fb,fb_shared`
+in that order. Both learned arms read the same plain SuSiE fit. Within each
+training chromosome set the numerator in each mark class is the sum of
+PIPs at least 0.1, plus half a hit. Divide by the class size and take
+the marked to unmarked ratio. Both classes must occur outside every
+target chromosome. The held-out weights are one and that ratio.
+SuSiE normalises within each block. FB requires a checkout supporting
+`scripts.diffuse --fold-odds` and centres over the target chromosome.
+FB still estimates its variance and fraction on the remaining chromosomes.
+Compare each learned arm with its own plain version. Include the SuSiE
+parent in both standalone costs and report the additional time separately.
+Review parent convergence even if both learners run successfully.
+
+The historical `fb_learned` arm is retained for sensitivity runs only.
+Its training PIPs can depend on target scores through estimation of the
+other chromosomes' scale. A second path is the global intercept fitted to
+all cross-fitted odds. Excluding the target rows from the final enrichment
+ratio cannot undo either dependency. This is why the shared arm uses
+block-local SuSiE as its parent and separate intercepts.
 
 Compare plain with plain and learned with learned. Bound arms use simulation
 settings and are never competitors. `scan.csv` is all that the other arms are
@@ -80,18 +101,22 @@ from an earlier successful run can still be present. Always check the exit
 status and use a separate directory per round.
 
 Keep the original panel `sites.csv` in ROOT. The scorer checks the scan
-against its marker order, blocks and coordinates. Each new `arena-fit/v2`
+against its marker order, blocks and coordinates. A block must stay within one chromosome.
+Use a common reference sample size and at least four chromosomes for
+FB scale fitting. Each new `arena-fit/v3`
 receipt identifies the cell, condition and method and records the scan
-checksum. Successful answers carry ordered `snp,pip,beta` columns and a
+and LD file checksums. Successful answers carry ordered `snp,pip,beta` columns and a
 result checksum. For a learned prior, run the corresponding plain method
 first. If its result changes, regenerate the dependent fit. These checks
 detect accidental changes. They cannot establish that an adapter labelled
 its predictions correctly or that LD and truth were frozen independently.
 
-For diagnostic replay of pre-v2 `pip,beta` files, explicitly pass
-`--allow-legacy` and retain the warning. Old files lack verifiable scan
+For diagnostic replay of v2 or older `pip,beta` files, explicitly pass
+`--allow-legacy` and retain the warning. Pre-v2 files lack verifiable scan
 and result identity. The flag keeps checks on labels and checksums for
-v2 receipts. New learned arms always require a verified plain answer.
+v2 receipts. Neither old format binds the LD matrix. New learned arms
+require a v3 plain answer and consume the exact probabilities verified
+against that receipt.
 
 ## Outputs
 
