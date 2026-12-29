@@ -16,6 +16,6 @@ one <- function(b) {
   fit <- susie_rss(z = s$z[i], R = R, n = n, L = 10, max_iter = 200, prior_weights = w)
   data.frame(i = i, pip = susie_get_pip(fit), beta = coef(fit)[-1], ok = isTRUE(fit$converged))
 }
-d <- mclapply(seq_along(rows), one, mc.cores = as.integer(a[4]), mc.preschedule = FALSE)
+d <- mclapply(seq_along(rows), one, mc.cores = as.integer(a[4]), mc.preschedule = TRUE)
 stopifnot(all(vapply(d, is.data.frame, TRUE)))
 write.csv(do.call(rbind, d), a[3], row.names = FALSE)

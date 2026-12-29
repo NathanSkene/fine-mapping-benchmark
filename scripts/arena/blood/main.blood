@@ -1,0 +1,120 @@
+/// GWFM LD pairs. Input is a little-endian f64 mapping and ordered marker names.
+namespace ldtags
+
+/// Format a retained correlation with six decimals, ties to even.
+/// The absolute value is in (sqrt(0.5), 1.000001]. After removing 2^6
+/// from 10^6, split the mantissa to keep the exact product in two words.
+priv fn fixed(mut out: std.bytes.Bytes, x: f64) {
+    if x < 0.0 { out.push_byte('-') }
+    let bits = x.to_bits() & 0x7fffffffffffffff
+    let mant = (bits & 0xfffffffffffff) | 0x10000000000000
+    let shift: u64 = if bits >> 52 == 1022 { 47 } else { 46 }
+    let low = (mant & 0xffffff) * 15625
+    let high = (mant >> 24) * 15625 + (low >> 24)
+    let unit = 1u64 << (shift - 24)
+    let digits = high / unit
+    let tail = high % unit
+    if tail > unit / 2 || (tail == unit / 2 && ((low & 0xffffff) != 0 || digits % 2 == 1)) {
+        digits += 1
+    }
+    out.push_byte(48 + (digits / 1000000).to_u8())
+    out.push_byte('.')
+    let div: u64 = 100000
+    while div > 0 {
+        out.push_byte(48 + ((digits / div) % 10).to_u8())
+        div /= 10
+    }
+}
+
+priv fn pairs(data: [u8], m: u64, names: [u8], starts: [u64], mut out: std.bytes.Bytes) -> bool {
+    let i: u64 = 0
+    while i < m {
+        let j = i + 1
+        while j < m {
+            let x = std.f64.from_bits(std.bytes.load_u64_le(data, (i*m+j)*8))
+            if !(x >= -1.000001 && x <= 1.000001) { return false }
+            if x*x > 0.5 {
+                out.push_bytes(names[starts[j]..starts[j+1]-1])
+                out.push_byte(' ')
+                out.push_bytes(names[starts[i]..starts[i+1]-1])
+                out.push_byte(' ')
+                fixed(mut out, x)
+                out.push_byte('\n')
+            }
+            j += 1
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn convert(src: [u8], request: [u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if request.len() < 16 { return 2 }
+    let offset = std.bytes.load_u64_le(request, 0)
+    let m = std.bytes.load_u64_le(request, 8)
+    if m == 0 || offset >= src.len() || m > (src.len()-offset)/8/m { return 2 }
+    let size = 8*m*m
+    if (src.len()-offset) % size != 0 { return 2 }
+    let starts = Vec.with_capacity<u64>(m+1)
+    let at: u64 = 16
+    let pos = offset
+    let out = std.bytes.Bytes.new()
+    out.push_str("SNP1 SNP2 LDcorrelation\n")
+    while pos < src.len() {
+        starts.clear()
+        starts.push(at)
+        while starts.len() <= m {
+            let end = std.bytes.find_byte(request, at, request.len(), '\n')
+            if end == request.len() || end == at { return 2 }
+            at = end+1
+            starts.push(at)
+        }
+        if !pairs(src[pos..pos+size], m, request, starts, mut out) { return 2 }
+        std.sys.Stdio.write_out(out)?
+        out.clear()
+        pos += size
+    }
+    if at == request.len() { 0 } else { 2 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let req = std.sys.Stdio.read_all_bytes(268435456)?
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?
+    let result = try convert(file.view_of(), req)
+    file.close()?
+    result?
+}
+
+test "whole ties round to even and sign is preserved" {
+    let out = std.bytes.Bytes.new()
+    fixed(mut out, 0.7578125)
+    fixed(mut out, -0.7734375)
+    fixed(mut out, 0.9999999)
+    assert std.bytes.eq(out, b"0.757812-0.7734381.000000")
+}
+
+test "retain exactly the strict upper triangle across positive and negative signs" {
+    let raw = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < 9 {
+        let x: f64 = if k == 1 { -0.8125 } else if k == 2 { 0.7 } else { 1.0 }
+        raw.push_u64_le(x.to_bits())
+        k += 1
+    }
+    let out = std.bytes.Bytes.new()
+    assert pairs(raw, 3, b"a\nb\nc\n", [0u64, 2, 4, 6], mut out)
+    assert std.bytes.eq(out, b"b a -0.812500\nc b 1.000000\n")
+}
+
+test "the six-place format is exact for multiples of one thousandth" {
+    let k: u64 = 708
+    while k <= 1000 {
+        let out = std.bytes.Bytes.new()
+        fixed(mut out, k.to_f64() / 1000.0)
+        let target = if k == 1000 { "1.000000" } else { "0.${k}000" }
+        assert std.bytes.eq(out, target)
+        k += 1
+    }
+}

@@ -95,6 +95,50 @@ class Arena(unittest.TestCase):
         cls.data['rivals'] = score.rivals(cls.data)
         cls.base = single(cls.z, cls.n)
 
+    def test_cached_truth_products(self):
+        rng = np.random.default_rng(71)
+        boot = score.resamples(len(self.b), 9)
+        data = dict(self.data, shift=2*self.r)
+        p, b = rng.random(self.b.shape), rng.normal(size=self.b.shape)
+        direct = score.evaluate(p, b, data, boot)
+        data['truth_projection'] = {
+            key: np.einsum('ijk,ik->ij', mat, data['b'])
+            for key, mat in [('', data['r']), ('_shift', data['shift'])]}
+        cached = score.evaluate(p, b, data, boot)
+        for old, new in zip(direct, cached):
+            self.assertEqual(old.keys(), new.keys())
+            for key in old:
+                np.testing.assert_array_equal(old[key], new[key])
+
+    def test_tag_export(self):
+        # The same test exercises the opt-in executable when FM_LDTAGS is set.
+        rng = np.random.default_rng(199)
+        edge = np.sqrt(.5)
+        for width in (1, 4, 83):
+            a = rng.uniform(-1., 1., size=(3, width, width))
+            if width > 1:
+                a[0, 0, 1:4] = np.nextafter(edge, 0.), edge, -np.nextafter(edge, 1.)
+                a[1, 0, 1:4] = -.7578125, .7734375, -.9999999
+            names = np.array([f'v{i}' for i in range(3*width)])
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d)/'tags'
+                np.save(Path(d)/'input', a)
+                methods.write_tags(path, np.load(Path(d)/'input.npy', mmap_mode='r'), names)
+                self.assertEqual(path.read_bytes(), methods.tags(a, names).encode())
+
+    def test_native_tag_errors(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(methods.os.environ,
+                                                                  FM_LDTAGS='unused'):
+            dest = Path(d)/'tags'
+            np.save(Path(d)/'input', np.eye(3)[None])
+            r = np.load(Path(d)/'input.npy', mmap_mode='r')
+            for names in (['one'], ['a', 'b\nextra', 'c']):
+                with self.assertRaises(ValueError):
+                    methods.write_tags(dest, r, names)
+            with mock.patch.object(methods.subprocess, 'run', side_effect=OSError('failure')):
+                with self.assertRaises(OSError):
+                    methods.write_tags(dest, r, ['a', 'b', 'c'])
+
     def test_population_ld(self):
         g, pos = self.g[0]
         r = self.r[0]

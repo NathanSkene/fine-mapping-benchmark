@@ -35,3 +35,8 @@ For cohort coverage verify the raw score identity across conditions, the
 direct Gaussian likelihood, marker order and returned coefficient scale.
 Keep the mask hidden in meta and shared in covered. Validate each LD
 condition against its own decoys. Never infer overlap from sample totals.
+
+For LD runtime changes, run the arena tests with and without FM_LDTAGS.
+Build and test the optional Blood exporter as described in docs/arena.md.
+Compare the ordered tag bytes, bootstrap draws and all decoys. Keep the
+truth projections private to a single assessor invocation.

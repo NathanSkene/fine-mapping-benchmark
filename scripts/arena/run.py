@@ -238,6 +238,12 @@ def assess(job):
                 shift=shift, ref=ref)
     if 'information' in scan:
         data['effect_scale'] = np.sqrt(N/scan.information.to_numpy()).reshape(b.shape)
+    # Only the prediction changes across methods, policies and decoys.
+    # Scope both LD products to this assessment, never to a shared panel.
+    data['truth_projection'] = {
+        suffix: np.einsum('ijk,ik->ij', mat, b)
+        for suffix, mat in (('', exact), ('_shift', shift))
+    }
     data['rivals'] = score.rivals(data)
     boot, rows, draws, audit = score.resamples(len(b), boots), [], {}, None
     native = {}

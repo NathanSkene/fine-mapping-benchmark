@@ -238,3 +238,7 @@ A paired meta-analysis round must fix marker coverage and the membership
 information released to every method before drawing new assessment seeds.
 Keep hidden and known-coverage scores separate, preserve refusals and
 record exact calls on nulls. See [the arena design](arena.md#known-coverage-in-meta-analysis).
+
+See [arena runtime options](arena.md#runtime-options) for local assessment
+projections and optional Blood LD pair export. Retain reference comparisons
+and record backend selection with the software versions for each round.
