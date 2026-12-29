@@ -23,10 +23,14 @@ real people but too few of them (N=478) for any fine-mapping method to have powe
   target. Small ones are nearly all undetectable, so they are left out of the
   rankings, and calling one is never an error. *Empty*: no effects at all, where
   every call is false and refusing to answer is correct.
-- **Annotation.** One mark on 5% of variants gives 20 times the prior odds, a
-  strong and clean signal. In *clustered* the marks come in runs averaging 10
-  variants, so tags often share the mark, as in real annotations. Odds apply
-  across the genome, so a block rich in marks holds more causal variants.
+- **Annotation.** Around 5% of variants carry a mark. The generator gives
+  marked variants 20 times the relative weight of unmarked variants. It
+  normalises weights to a genome-wide mean of one. For each effect component,
+  inclusion probability is the component's expected count per block times
+  this weight divided by block width, capped at one. In *clustered*, runs
+  average 10 marked variants, so tags often share the mark. In a shared
+  enrichment comparison, SuSiE and FB use the same estimated enrichment
+  ratio but convert it to marker priors on different scales.
 - **LD given to the methods.** Exact, or the sample LD of 4,000 or 500 synthetic
   people from the same population. All methods read the same matrices.
 - **Messy meta-analysis (`meta`).** Two cohorts of N/2, with 25% of variants
@@ -57,6 +61,25 @@ A method without an answer scores as an abstention and keeps its row. Dropping i
 would average only the scans it found easy. `refused` means that the method declined.
 `failed` means that it crashed, which is ours to fix before anyone reads the table.
 Scoring stops if an arm was not run on every seed of a condition.
+
+The pooled table reports `answered`, `refused` and `failed` against all
+registered `seeds`. Availability is `answered / seeds`. For a missing
+answer the deployed predictor has zero weights. A submitted all-zero
+posterior is still an answer and retains its scores.
+
+- **Observed calls** (`true_90`, `false_90`, `false_tag_90`) count what
+  was actually called against the simulation truth. Unanswered attempts
+  contribute zero calls. Totals cover every registered seed.
+- **Predicted errors** (`expected_false_90`) come from a method's reported
+  posterior probabilities. This field stays blank for a missing answer
+  and for any pool with an unanswered attempt. Do not compare a partial
+  prediction with the observed total across all seeds.
+
+A missing answer on even one seed leaves that method's pooled ranking
+and posterior diagnostics undefined for the condition. Paired gains and
+their intervals require answers on every seed from both methods. An
+incomplete reference leaves other methods' own scores intact. Always
+show availability and failures alongside performance.
 
 ## Receipts and registration
 

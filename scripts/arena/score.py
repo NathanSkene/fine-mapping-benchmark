@@ -129,7 +129,7 @@ def evaluate(pip, beta, data, boot, *, abstained=False):
     out['false_tag_90'] = boot @ np.array([
         (r[np.ix_(s & ~q, q)]**2 >= .5).any(1).sum() if q.any() else 0
         for r, s, q in zip(data['r'], sel, causal)])
-    # Excess false calls per call. Zero for a calibrated method and for one that abstains.
+    # Excess false calls per call, defined only for submitted posteriors.
     out['miscalibration'] = np.maximum(out['false_90']-out['expected_false_90'], 0)/np.maximum(
         out['true_90']+out['false_90'], 1)
     # The longest list whose own claimed FDR is at most 10%, with ties kept together. Its
@@ -155,6 +155,12 @@ def evaluate(pip, beta, data, boot, *, abstained=False):
     if abstained:
         if pip.any() or beta.any():
             raise ValueError('an abstention cannot contain predictions')
+        # A placeholder differs from a submitted all-zero posterior. Keep realised call counts
+        # and deployment predictions only. Mark the rest missing on every draw
+        # so neither pooling nor a paired contrast can use a partial set of seeds.
+        for key in out:
+            if key not in ('true_90', 'false_90', 'false_tag_90'):
+                out[key] = np.full(len(boot), np.nan)
         scores = {k: np.zeros_like(beta) for k in ('native', 'budget', 'lead')}
     else:
         scores = policies(pip, beta, z, n, data['ref'], ties)
