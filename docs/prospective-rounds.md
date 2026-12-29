@@ -232,6 +232,14 @@ prediction at matching budgets. Do not treat a low call count as evidence
 of calibration. Summarise seeds first, keeping alternative methods, LD
 modes, marker density and simulation scenarios distinct.
 
+### Arena registrations
+
+Freeze a unique row for every planned cell, LD condition and method before
+simulation. Pass this CSV to the [arena scorer](arena.md#receipts-and-registration)
+with `--expected-grid`. Retain refusals and failed fits. Keep them out of
+variant selection for prediction. Use new targets for assessment after a
+scoring change and label historical replays as diagnostics.
+
 ### Cohort coverage
 
 A paired meta-analysis round must fix marker coverage and the membership

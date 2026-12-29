@@ -4,15 +4,17 @@ run.py panel ROOT --bfile PREFIX --samples TABLE [--blocks 200]
 run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic|empty]
 run.py cover ROOT --cell ARCH-SEED
 run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta|covered --methods susie,fb,...
-run.py score ROOT
+run.py score ROOT [--expected-grid GRID.csv] [--allow-legacy]
 """
 import argparse
+from functools import partial
 import json
 from multiprocessing import Pool
 import os
 from pathlib import Path
 import sys
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -21,6 +23,7 @@ import decoys
 import population
 import overlap
 import score
+import receipts
 
 BLOCK, GENOME, H2, N = 600, 2304, .5, 100_000
 REFERENCES = (4000, 500)
@@ -169,19 +172,30 @@ def fit(root, cell, ld, names, threads):
         part = out/f'scan.{os.getpid()}'
         view(root, cell, ld).to_csv(part, index=False)
         part.replace(out/'scan.csv')
-    scan = pd.read_csv(out/'scan.csv')
-    if len(scan) != len(np.load(matrices(root, ld, cell), mmap_mode='r'))*BLOCK:
-        raise ValueError('truncated scan')
+    shape = np.load(matrices(root, ld, cell), mmap_mode='r').shape
+    scan, scan_hash = receipts.scan_input(out, shape)
+    if len(set(names)) != len(names) or any(name not in METHODS for name in names):
+        raise ValueError('expected distinct registered methods')
     for name in names:
-        start, record = time.time(), dict(cell=cell, ld=ld, method=name, status='ok', reason='')
-        for old in ('result', 'snpRes'):  # A failed rerun must not leave the last answer behind.
+        start = time.time()
+        record = dict(cell=cell, ld=ld, method=name, status='ok', reason='',
+                      format=receipts.VERSION, scan_sha256=scan_hash)
+        for old in ('json', 'result', 'snpRes'):  # A failed rerun must not leave the last answer behind.
             (out/f'{name}.{old}').unlink(missing_ok=True)
         try:
             role, method = METHODS[name]
-            given = scan
+            given = scan.copy()
+            if name in receipts.PARENTS:
+                parent = receipts.PARENTS[name]
+                if not (out/f'{parent}.result').exists():
+                    raise Refused(f'needs the {parent} fit, which gave no answer')
+                rec, _ = receipts.read_fit(out, parent, scan, scan_hash)
+                record['parent_sha256'] = rec['result_sha256']
             if role == 'bound':
                 given = pd.concat([scan, pd.read_csv(root/cell/'settings.csv')], axis=1)
             pip, beta, notes = method(given, matrices(root, ld, cell), out, threads)
+            if any(np.shape(x) != (len(scan),) for x in (pip, beta)):
+                raise ValueError('expected one probability and effect per marker')
             if ld == 'covered':
                 # Only FB consumes the actual information diagonal natively.
                 if not name.startswith('fb'):
@@ -191,13 +205,20 @@ def fit(root, cell, ld, names, threads):
             if len(d) != len(scan) or not np.isfinite(d).all().all() or not d.pip.between(
                     0, 1+1e-9).all():
                 raise ValueError('incomplete or invalid output')
-            d.assign(pip=d.pip.clip(0, 1)).to_csv(out/f'{name}.result', index=False)
             record['notes'] = json.dumps(notes)
+            part = out/f'{name}.{os.getpid()}.tmp'
+            d.insert(0, 'snp', scan.snp)
+            d.assign(pip=d.pip.clip(0, 1)).to_csv(part, index=False)
+            fingerprint = receipts.digest(part.read_bytes())
+            part.replace(out/f'{name}.result')
+            record['result_sha256'] = fingerprint
         except Exception as e:
             record.update(status='refused' if isinstance(e, Refused) else 'failed',
                           reason=f'{type(e).__name__}: {e}'[:300])
         record['seconds'] = round(time.time()-start, 1)
-        (out/f'{name}.json').write_text(json.dumps(record))
+        part = out/f'{name}.{os.getpid()}.tmp'
+        part.write_text(json.dumps(record))
+        part.replace(out/f'{name}.json')
         print(record, flush=True)
 
 
@@ -226,15 +247,20 @@ def planted(root, pip, beta, data, boot):
     return a.assign(people_needed=[need.get(k) for k in zip(a.better, a.worse, a.metric)])
 
 
-def assess(job):
+def assess(job, *, allow_legacy=False):
     """Score one condition of one scan."""
     root, folder, base, boots = job
     from methods import METHODS
     exact, shift, ref = [np.load(p, mmap_mode='r') for p in (
         root/'ld-exact.npy', root/'ld-shift.npy', matrices(root, folder.name, folder.parent.name))]
-    truth, scan = np.load(folder.parent/'truth.npz'), pd.read_csv(folder/'scan.csv')
-    b = truth['b']
-    data = dict(b=b, kind=truth['kind'], z=scan.z.to_numpy().reshape(b.shape), n=N, r=exact,
+    scan, scan_hash = receipts.scan_input(folder, ref.shape)
+    with np.load(folder.parent/'truth.npz') as truth:
+        b, kind = truth['b'], truth['kind']
+    if (exact.shape != ref.shape or shift.shape != ref.shape or b.shape != ref.shape[:2]
+            or kind.shape != b.shape or not np.isfinite(b).all()
+            or not np.isin(kind, [0, 1, 2]).all() or not np.array_equal(kind > 0, b != 0)):
+        raise ValueError(f'{folder}: inconsistent truth or LD dimensions')
+    data = dict(b=b, kind=kind, z=scan.z.to_numpy().reshape(b.shape), n=N, r=exact,
                 shift=shift, ref=ref)
     if 'information' in scan:
         data['effect_scale'] = np.sqrt(N/scan.information.to_numpy()).reshape(b.shape)
@@ -248,14 +274,13 @@ def assess(job):
     boot, rows, draws, audit = score.resamples(len(b), boots), [], {}, None
     native = {}
     for file in sorted(folder.glob('*.json')):
-        rec = json.loads(file.read_text())
-        name = rec['method']
+        name = file.stem
+        rec, d = receipts.read_fit(folder, name, scan, scan_hash, allow_legacy=allow_legacy)
         # Without an answer a method made no calls. It scores as an abstention and keeps its row.
         pip, beta = np.zeros((2, *b.shape))
-        if rec['status'] == 'ok':
-            d = pd.read_csv(folder/f'{name}.result')
+        if d is not None:
             pip, beta = [d[c].to_numpy().reshape(b.shape) for c in ('pip', 'beta')]
-        m, parts, scores = score.evaluate(pip, beta, data, boot)
+        m, parts, scores = score.evaluate(pip, beta, data, boot, abstained=d is None)
         native[name] = parts, scores['native']
         if name == 'marginal':
             m.update({q: np.full(boots+1, np.nan) for q in score.POSTERIOR})
@@ -274,15 +299,15 @@ def assess(job):
     return folder.parent.name, folder.name, rows, draws, audit
 
 
-def summarise(root, base='susie', boots=500, workers=1):
+def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None, allow_legacy=False):
     jobs = [(root, f, base, boots) for f in sorted(root.glob('*-*/*')) if f.is_dir()
             and (f.parent/'truth.npz').exists()]
+    receipts.check_grid([job[1] for job in jobs], expected_grid)
+    if allow_legacy:
+        warnings.warn('Legacy positional results cannot verify the original scan or row order')
+    task = partial(assess, allow_legacy=allow_legacy)
     with Pool(workers) as pool:
-        done = pool.map(assess, jobs, chunksize=1) if workers > 1 else [assess(j) for j in jobs]
-    pd.DataFrame([x for d in done for x in d[2]]).to_csv(root/'leaderboard.csv', index=False)
-    audits = [d[4] for d in done if d[4] is not None]
-    (pd.concat(audits) if audits else pd.DataFrame(columns=['cell', 'ld'])).to_csv(
-        root/'audit.csv', index=False)
+        done = pool.map(task, jobs, chunksize=1) if workers > 1 else [task(j) for j in jobs]
     # Seeds share LD blocks, so one block resample is applied to every seed before averaging.
     pooled = []
     for key in sorted({(d[0].split('-')[0], d[1]) for d in done}):
@@ -304,7 +329,15 @@ def summarise(root, base='susie', boots=500, workers=1):
                     row[q+'_gain'], row[q+'_gain_low'], row[q+'_gain_high'] = score.contrast(
                         {q: mine}, {q: theirs}, q)
             pooled.append(row)
-    pd.DataFrame(pooled).to_csv(root/'pooled.csv', index=False)
+    # A failed grid or receipt check must leave all previous tables untouched.
+    audits = [d[4] for d in done if d[4] is not None]
+    tables = dict(leaderboard=pd.DataFrame([x for d in done for x in d[2]]),
+                  audit=pd.concat(audits) if audits else pd.DataFrame(columns=['cell', 'ld']),
+                  pooled=pd.DataFrame(pooled))
+    for name, table in tables.items():
+        part = root/f'{name}.{os.getpid()}.tmp'
+        table.to_csv(part, index=False)
+        part.replace(root/f'{name}.csv')
 
 
 if __name__ == '__main__':
@@ -321,6 +354,8 @@ if __name__ == '__main__':
     cli.add_argument('--ld', default='exact')
     cli.add_argument('--methods', default='marginal,susie')
     cli.add_argument('--threads', type=int, default=3)
+    cli.add_argument('--expected-grid', type=Path, help='registered cell,ld,method CSV for score')
+    cli.add_argument('--allow-legacy', action='store_true', help='score old positional results')
     a = cli.parse_args()
     if a.step == 'panel':
         panel(a.root, a.bfile, a.samples, a.blocks, a.threads)
@@ -331,4 +366,5 @@ if __name__ == '__main__':
     elif a.step == 'fit':
         fit(a.root, a.cell, a.ld, a.methods.split(','), a.threads)
     else:
-        summarise(a.root, workers=a.threads)
+        summarise(a.root, workers=a.threads, expected_grid=a.expected_grid,
+                  allow_legacy=a.allow_legacy)

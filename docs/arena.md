@@ -58,6 +58,41 @@ would average only the scans it found easy. `refused` means that the method decl
 `failed` means that it crashed, which is ours to fix before anyone reads the table.
 Scoring stops if an arm was not run on every seed of a condition.
 
+## Receipts and registration
+
+Before drawing targets, save a private CSV with exactly three columns,
+`cell,ld,method`. Give each planned attempt its own row. Include the
+reference arm (`susie`) for every combination of cell and LD. For example,
+the development-only grid below pairs two arms on one seed.
+
+```csv
+cell,ld,method
+sparse-1,exact,susie
+sparse-1,exact,marginal
+```
+
+Use `python run.py score ROOT --expected-grid GRID.csv` after all fits
+finish. This detects an entirely missing seed, condition or method as well
+as unexpected attempts. Without a grid, the scorer can only compare arm
+coverage across observed seeds of the same architecture and LD condition.
+A missing or invalid receipt blocks publication of all three tables. Files
+from an earlier successful run can still be present. Always check the exit
+status and use a separate directory per round.
+
+Keep the original panel `sites.csv` in ROOT. The scorer checks the scan
+against its marker order, blocks and coordinates. Each new `arena-fit/v2`
+receipt identifies the cell, condition and method and records the scan
+checksum. Successful answers carry ordered `snp,pip,beta` columns and a
+result checksum. For a learned prior, run the corresponding plain method
+first. If its result changes, regenerate the dependent fit. These checks
+detect accidental changes. They cannot establish that an adapter labelled
+its predictions correctly or that LD and truth were frozen independently.
+
+For diagnostic replay of pre-v2 `pip,beta` files, explicitly pass
+`--allow-legacy` and retain the warning. Old files lack verifiable scan
+and result identity. The flag keeps checks on labels and checksums for
+v2 receipts. New learned arms always require a verified plain answer.
+
 ## Outputs
 
 `pooled.csv` averages seeds. `leaderboard.csv` has one row per scan and arm.
@@ -103,6 +138,13 @@ Expected R2 is computed from the known LD, so there is no test-set noise.
 - **budget**: the top 200 variants with joint ridge weights. Equal PIPs go to the
   larger effect.
 - **lead**: one variant per block. There is no room to add tags.
+
+A refusal or failed attempt supplies zero weights for all three policies.
+Earlier scoring broke its all-zero ties and fit predictors on random markers.
+Treat those historical budget and lead values as invalid. On a scan with
+genetic signal, an empty predictor has zero R². On a scan or bootstrap
+draw with zero genetic variance, R² is undefined for every arm. Recall is
+also undefined whenever the draw contains no large effects.
 
 ## Running it
 

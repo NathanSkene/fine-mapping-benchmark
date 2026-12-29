@@ -31,6 +31,11 @@ For scripts/arena run python scripts/arena/test.py. Every method reads the same
 scan and LD files. Arms that receive simulation settings are bounds, not
 competitors. Report a metric only where the decoy audit passes. Tune on seeds 1-9
 and leave assessment seeds for one run with every arm kept.
+Freeze the arena method grid before drawing targets. Use score --expected-grid
+for the full comparison. Keep sites.csv, scan and receipt hashes, marker order
+and the parent fit for learned arms. Refused and failed attempts cannot nominate
+variants for any prediction policy. Keep legacy replay separate from new fits.
+
 For cohort coverage verify the raw score identity across conditions, the
 direct Gaussian likelihood, marker order and returned coefficient scale.
 Keep the mask hidden in meta and shared in covered. Validate each LD

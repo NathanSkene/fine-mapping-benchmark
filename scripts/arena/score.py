@@ -41,7 +41,10 @@ def quadratic(w, b, m, mb=None):
 def r2(parts, boot):
     x = boot @ parts
     with np.errstate(invalid='ignore', divide='ignore'):
-        return np.where(x[:, 1] > 0, np.maximum(x[:, 0], 0)**2/(x[:, 1]*x[:, 2]), 0.)
+        # A scan with no genetic variance has no prediction target, even for
+        # an abstention. A zero predictor on a nonempty scan gets zero.
+        value = np.where(x[:, 1] > 0, np.maximum(x[:, 0], 0)**2/(x[:, 1]*x[:, 2]), 0.)
+        return np.where(x[:, 2] > 0, value, np.nan)
 
 
 def policies(pip, beta, z, n, r, ties):
@@ -92,7 +95,7 @@ def rivals(data):
     return np.array(rows, float).reshape(-1, 4)
 
 
-def evaluate(pip, beta, data, boot):
+def evaluate(pip, beta, data, boot, *, abstained=False):
     """All metrics for one result, for the point estimate (row 0) and each bootstrap.
 
     data holds b, kind, z, n, true LD r, the method's LD ref, shift and rivals(data).
@@ -136,7 +139,9 @@ def evaluate(pip, beta, data, boot):
                           & np.r_[order[1:] != order[:-1], True])
     sel = pip >= order[size[-1]] if len(size) else np.zeros_like(sel)
     true, false, _, big = calls(sel)
-    out['recall_claimed10'] = big/(boot @ large.sum(1))
+    possible = boot @ large.sum(1)
+    out['recall_claimed10'] = np.divide(big, possible, out=np.full(len(big), np.nan),
+                                        where=possible > 0)
     out['fdp_claimed10'] = false/np.maximum(true+false, 1)
     out['excess_fdp'] = np.maximum(out['fdp_claimed10']-.1, 0)
     # A proper score over every PIP. Background mass and exact zeros move it, so it audits
@@ -144,7 +149,15 @@ def evaluate(pip, beta, data, boot):
     q = np.clip(pip, FLOOR, 1-FLOOR)
     out['log_loss'] = boot @ -np.where(causal, np.log(q), np.log1p(-q)).sum(1)/boot.sum(1)
     out['pip_sum'] = boot @ pip.sum(1)/boot.sum(1)
-    parts, scores = {}, policies(pip, beta, z, n, data['ref'], ties)
+    # An abstention supplies no ranking. Breaking its all-zero ties would nominate
+    # random variants and fit discovery effects that the method never submitted.
+    parts = {}
+    if abstained:
+        if pip.any() or beta.any():
+            raise ValueError('an abstention cannot contain predictions')
+        scores = {k: np.zeros_like(beta) for k in ('native', 'budget', 'lead')}
+    else:
+        scores = policies(pip, beta, z, n, data['ref'], ties)
     if 'effect_scale' in data:
         for policy in ('lead', 'budget'):
             scores[policy] *= data['effect_scale']
@@ -164,6 +177,8 @@ def resamples(blocks, n, seed=1):
 def contrast(a, b, metric):
     """Paired difference with a 95% block-bootstrap interval, positive when a is better."""
     d = (a[metric]-b[metric])*(-1 if metric in LOW else 1)
+    if np.isnan(d[1:]).all():  # No target in any draw, for example on a null scan.
+        return d[0], np.nan, np.nan
     lo, hi = np.nanquantile(d[1:], [.025, .975])
     return d[0], lo, hi
 
