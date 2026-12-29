@@ -190,3 +190,39 @@ empty scans. It cannot demonstrate that the architecture was identified.
 Keep refusals separate. Use the decoy audit by cell **and** LD condition
 before interpreting any rankings. Exact counts on known truth serve as
 diagnostics independently of ranking.
+
+### Runtime options
+
+The assessor projects the fixed truth through each of the two LD matrices
+once per assessment. It reuses those two vectors for all prediction policies,
+methods and planted decoys. The projections stay in the assessor process.
+No fit can read them through the method interface.
+
+The default GWFM pair exporter uses NumPy. The optional Blood program reads
+the same C-order little-endian float64 .npy file through a read-only mapping.
+The Python caller supplies the byte offset, block width and ordered marker
+names on standard input. The binary streams each block to standard output,
+visiting only entries above the diagonal and retaining strict squared LD
+above 0.5. It emits the same reversed marker order, signed correlations
+and six-place ties-to-even rounding. Test with Blood 0.0.26 as follows.
+
+```sh
+(cd scripts/arena/blood && blood check && blood lint && blood test && blood build --opt 3)
+python scripts/arena/test.py
+export FM_LDTAGS="$PWD/scripts/arena/blood/ldtags"
+python scripts/arena/test.py
+```
+
+Set the variable before building a new eigen directory. Existing eigen
+directories are reused. Setting the variable requests the native binary
+explicitly, so a missing executable, invalid input or failed export stops
+the fit. Leave it unset to use the original exporter. Keep marker names
+nonempty, without line breaks. The request including names must fit in
+256 MiB. Record the compiler version, flags and binary hash for a run.
+Only use trusted executables. The optional path changes preparation time
+and leaves the sampler and its iteration count unchanged.
+
+SuSiE uses a fixed pool of forked R workers across the LD blocks in a scan.
+The worker count still follows the requested thread limit. Reusing processes
+reduces startup cost but can retain more memory between blocks. Check PIPs,
+effects, row order and convergence per block against the original schedule.

@@ -76,6 +76,24 @@ def tags(r, names):
     return ''.join(lines)
 
 
+def write_tags(path, r, names):
+    """Opt-in native pair export for a C-order .npy stack opened by eigen()."""
+    exe = os.environ.get('FM_LDTAGS')
+    if not exe:
+        path.write_text(tags(r, names))
+        return
+    if (not isinstance(r, np.memmap) or r.dtype != '<f8' or not r.flags.c_contiguous
+            or r.ndim != 3 or r.shape[1] != r.shape[2] or len(names) != np.prod(r.shape[:2])):
+        raise ValueError('native LD tags need complete little-endian float64 blocks')
+    labels = '\n'.join(map(str, names))+'\n'
+    if labels.count('\n') != len(names) or '\r' in labels:
+        raise ValueError('unexpected newline in marker ID')
+    req = struct.pack('<QQ', r.offset, r.shape[1])+labels.encode()
+    # eigen() publishes ldm.info only after all component files have succeeded.
+    with path.open('wb') as out:
+        subprocess.run([exe, r.filename], input=req, stdout=out, check=True)
+
+
 def eigen(ld, scan, freq):
     """Write GCTB's eigen LD from the matrices the other methods read."""
     dest = Path(str(ld)[:-4]+'-gctb')
@@ -93,7 +111,7 @@ def eigen(ld, scan, freq):
         with (dest/f'block{i+1}.eigen.bin').open('wb') as f:
             f.write(struct.pack('<iiff', m, k, total, .995))
             f.write(w[:k].astype('<f4').tobytes()+v[:, :k].T.astype('<f4').tobytes())
-    (dest/'rsq0.5.pwld').write_text(tags(r, scan.snp.to_numpy()))
+    write_tags(dest/'rsq0.5.pwld', r, scan.snp.to_numpy())
     ix = np.arange(len(scan))
     pd.DataFrame(dict(Chrom=scan.chrom, ID=scan.snp, Index=ix % m, GenPos=0, PhysPos=scan.pos,
                       A1='A', A2='C', A1Freq=freq, N=panel_n, Block=scan.block+1)

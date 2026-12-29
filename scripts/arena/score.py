@@ -30,9 +30,10 @@ def ap(truth, score, use, boot):
         return np.nansum(np.diff(hits, axis=1, prepend=0)*hits/calls, 1)/hits[:, -1]
 
 
-def quadratic(w, b, m):
+def quadratic(w, b, m, mb=None):
     """Per-block pieces of the squared correlation between two genetic scores."""
-    mb = np.einsum('ijk,ik->ij', m, b)
+    if mb is None:
+        mb = np.einsum('ijk,ik->ij', m, b)
     mw = np.einsum('ijk,ik->ij', m, w)
     return np.c_[(w*mb).sum(1), (w*mw).sum(1), (b*mb).sum(1)]
 
@@ -149,7 +150,8 @@ def evaluate(pip, beta, data, boot):
             scores[policy] *= data['effect_scale']
     for name, w in scores.items():
         for suffix, mat in (('', data['r']), ('_shift', data['shift'])):
-            parts[name+suffix] = quadratic(w, data['b'], mat)
+            mb = data.get('truth_projection', {}).get(suffix)
+            parts[name+suffix] = quadratic(w, data['b'], mat, mb)
             out['r2_'+name+suffix] = r2(parts[name+suffix], boot)
     return out, parts, scores
 
