@@ -96,6 +96,44 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_bed(p, 5, 2)
 
+    def test_decode_all_bytes(self):
+        # Independent scalar decoding of all four slots, including the missing code.
+        raw = np.arange(256, dtype=np.uint8)[:, None]
+        rows = np.array([2, 0, 2, 1, 3])
+        expect = [[(2, -1, 1, 0)[(b // 4**int(i)) % 4] for b in range(256)] for i in rows]
+        x = unpack(raw, rows)
+        np.testing.assert_array_equal(x, expect)
+        self.assertTrue(x.flags.c_contiguous)
+        self.assertEqual(x.dtype, np.int8)
+        for bad in [np.array([-1]), np.array([4]), np.array([.5])]:
+            with self.assertRaises(ValueError):
+                unpack(raw, bad)
+        # A wide, non-contiguous view straddles the tile boundary.
+        wide = np.broadcast_to(raw, (256, 5000))
+        np.testing.assert_array_equal(unpack(wide, 19996 + rows), expect)
+
+    def test_bed_selection(self):
+        from unittest.mock import patch
+        from freeze import train
+        g = np.array([[0, 1, 2], [1, 0, 2], [2, 2, 0], [0, 1, 1], [2, 0, 1]])
+        sites = pd.DataFrame({'N': [len(g)]*g.shape[1]})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'example.bed'
+            path.write_bytes(bytes([108, 27, 1]) + pack(g))
+            with patch('freeze.Path', return_value=path):
+                for keep in [np.array([True, False, True]), np.zeros(3, bool),
+                             np.array([2, 0, 0]), np.array([], int)]:
+                    subset = train(1, sites, keep)
+                    np.testing.assert_array_equal(subset, g[:, keep])
+                    self.assertTrue(subset.flags.f_contiguous)
+                for bad in [np.array([True]), [-1], [3], [0.5]]:
+                    with self.assertRaises(ValueError):
+                        train(1, sites, bad)
+                # A valid requested prefix cannot disguise a truncated file.
+                path.write_bytes(path.read_bytes()[:-1])
+                with self.assertRaises(ValueError):
+                    train(1, sites, [0])
+
     def test_independence(self):
         ids = [str(i) for i in range(100)]
         m = pd.DataFrame(dict(population=['a']*50+['b']*50,

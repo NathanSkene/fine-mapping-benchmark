@@ -45,9 +45,25 @@ def read_bed(path, n, m):
     return np.memmap(path, mode='r', dtype='u1', offset=3, shape=(m, (n+3)//4))
 
 
+# Each byte contains four ordered PLINK calls. Copy each quartet as one
+# opaque 4-byte word, then view its bytes in the original order.
+_CODES = (np.arange(256)[:, None] >> np.arange(0, 8, 2)) & 3
+_QUARTETS = np.array([2, -1, 1, 0], dtype='i1')[_CODES].view('u4').ravel()
+
+
 def unpack(raw, rows):
-    codes = (raw[:, rows//4] >> (2*(rows % 4))) & 3
-    return np.array([2, -1, 1, 0], dtype='i1')[codes].T
+    """Decode SNP-major calls into a contiguous sample-by-marker matrix."""
+    raw, rows = np.asarray(raw), np.asarray(rows)
+    require(raw.ndim == 2 and raw.dtype == np.uint8 and rows.ndim == 1 and
+            rows.dtype.kind in 'iu' and (rows >= 0).all() and
+            (rows < 4*raw.shape[1]).all(), 'invalid BED data or sample index')
+    out = np.empty((len(rows), len(raw)), dtype='i1')
+    # Bound intermediate storage independently of chromosome length.
+    step = max(1, (4 << 20)//max(4*raw.shape[1], len(rows), 1))
+    for start in range(0, len(raw), step):
+        calls = np.ascontiguousarray(_QUARTETS[raw[start:start+step]]).view('i1')
+        out[:, start:start+step] = calls.T[rows]
+    return out
 
 
 def pack(x):
