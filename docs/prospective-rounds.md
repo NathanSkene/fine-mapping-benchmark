@@ -250,3 +250,5 @@ record exact calls on nulls. See [the arena design](arena.md#known-coverage-in-m
 See [arena runtime options](arena.md#runtime-options) for local assessment
 projections and optional Blood LD pair export. Retain reference comparisons
 and record backend selection with the software versions for each round.
+
+Check [GCTB panel integrity and worker limits](arena-panels.md) before reusing LD.

@@ -256,9 +256,10 @@ python scripts/arena/test.py
 ```
 
 Set the variable before building a new eigen directory. Existing eigen
-directories are reused. Setting the variable requests the native binary
-explicitly, so a missing executable, invalid input or failed export stops
-the fit. Leave it unset to use the original exporter. Keep marker names
+directories are reused after verification against the arena.json receipt.
+Setting the variable requests the native binary explicitly. A missing
+executable, invalid input or failed export stops the fit. Leave the variable
+unset to use the original exporter. Keep marker names
 nonempty, without line breaks. The request including names must fit in
 256 MiB. Record the compiler version, flags and binary hash for a run.
 Only use trusted executables. The optional path changes preparation time
@@ -268,3 +269,6 @@ SuSiE uses a fixed pool of forked R workers across the LD blocks in a scan.
 The worker count still follows the requested thread limit. Reusing processes
 reduces startup cost but can retain more memory between blocks. Check PIPs,
 effects, row order and convergence per block against the original schedule.
+
+See [GCTB panel integrity and worker limits](arena-panels.md) for the
+cache format, migration and additional tests.

@@ -45,3 +45,6 @@ For LD runtime changes, run the arena tests with and without FM_LDTAGS.
 Build and test the optional Blood exporter as described in docs/arena.md.
 Compare the ordered tag bytes, bootstrap draws and all decoys. Keep the
 truth projections private to a single assessor invocation.
+
+For GCTB panel changes, also run scripts/arena/test_eigen.py with both
+exporters. Verify cache identity and serial versus parallel file equality.
