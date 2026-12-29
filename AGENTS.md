@@ -7,6 +7,10 @@ individual records and output tables outside Git. Preserve the full registration
 grid and failed attempts. Never use assessor objects or outcomes for method selection.
 Scientific changes require a new round and fresh targets.
 
+For arena region AP, check the large-effect target, mixed blocks, entirely
+small-effect blocks and ties. Keep region_ap_v1 for historical comparisons.
+Use a fresh --score-dir when replaying old results.
+
 For GCTB run audits use the independent-seed tests in scripts/arena/test.py.
 Check marker coverage, allele alignment, common inputs and settings. Keep
 the primary prediction separate from exploratory averages.

@@ -4,7 +4,7 @@ run.py panel ROOT --bfile PREFIX --samples TABLE [--blocks 200]
 run.py simulate ROOT --seed S [--architecture sparse|clustered|polygenic|empty]
 run.py cover ROOT --cell ARCH-SEED
 run.py fit ROOT --cell ARCH-SEED --ld exact|4000|500|meta|covered --methods susie,fb,...
-run.py score ROOT [--expected-grid GRID.csv] [--allow-legacy]
+run.py score ROOT [--expected-grid GRID.csv] [--allow-legacy] [--score-dir DIR]
 """
 import argparse
 from functools import partial
@@ -299,7 +299,16 @@ def assess(job, *, allow_legacy=False):
     return folder.parent.name, folder.name, rows, draws, audit
 
 
-def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None, allow_legacy=False):
+def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None,
+              allow_legacy=False, score_dir=None):
+    dest = root if score_dir is None else Path(score_dir)
+    # Historical files used region_ap for the old definition. Never silently
+    # replace them with tables where that same column has a different meaning.
+    previous = [dest/f'{name}.csv' for name in ('leaderboard', 'pooled', 'audit')]
+    if any(p.exists() for p in previous):
+        if (not all(p.is_file() for p in previous)
+                or any('region_ap_v1' not in pd.read_csv(p, nrows=0) for p in previous[:2])):
+            raise FileExistsError('older or incomplete tables, choose a fresh --score-dir')
     jobs = [(root, f, base, boots) for f in sorted(root.glob('*-*/*')) if f.is_dir()
             and (f.parent/'truth.npz').exists()]
     receipts.check_grid([job[1] for job in jobs], expected_grid)
@@ -334,10 +343,11 @@ def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None, a
     tables = dict(leaderboard=pd.DataFrame([x for d in done for x in d[2]]),
                   audit=pd.concat(audits) if audits else pd.DataFrame(columns=['cell', 'ld']),
                   pooled=pd.DataFrame(pooled))
+    dest.mkdir(exist_ok=True, parents=True)
     for name, table in tables.items():
-        part = root/f'{name}.{os.getpid()}.tmp'
+        part = dest/f'{name}.{os.getpid()}.tmp'
         table.to_csv(part, index=False)
-        part.replace(root/f'{name}.csv')
+        part.replace(dest/f'{name}.csv')
 
 
 if __name__ == '__main__':
@@ -356,6 +366,7 @@ if __name__ == '__main__':
     cli.add_argument('--threads', type=int, default=3)
     cli.add_argument('--expected-grid', type=Path, help='registered cell,ld,method CSV for score')
     cli.add_argument('--allow-legacy', action='store_true', help='score old positional results')
+    cli.add_argument('--score-dir', type=Path, help='destination for the three scoring tables')
     a = cli.parse_args()
     if a.step == 'panel':
         panel(a.root, a.bfile, a.samples, a.blocks, a.threads)
@@ -367,4 +378,4 @@ if __name__ == '__main__':
         fit(a.root, a.cell, a.ld, a.methods.split(','), a.threads)
     else:
         summarise(a.root, workers=a.threads, expected_grid=a.expected_grid,
-                  allow_legacy=a.allow_legacy)
+                  allow_legacy=a.allow_legacy, score_dir=a.score_dir)

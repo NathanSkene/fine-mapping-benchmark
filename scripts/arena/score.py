@@ -4,7 +4,7 @@ import pandas as pd
 
 PRIMARY = 'ap'
 TAGS = ((.5, .8), (.8, .95), (.95, .99), (.99, 1.01))  # r2 of the best tag
-HIGH = ('ap', 'beats_tag', 'region_ap', 'r2_native', 'r2_native_shift',
+HIGH = ('ap', 'beats_tag', 'region_ap', 'region_ap_v1', 'r2_native', 'r2_native_shift',
         'r2_budget', 'r2_budget_shift', 'r2_lead', 'r2_lead_shift')
 LOW = ('log_loss', 'miscalibration', 'excess_fdp')
 POSTERIOR = ('true_90', 'false_90', 'expected_false_90', 'false_tag_90', 'recall_claimed10',
@@ -103,11 +103,16 @@ def evaluate(pip, beta, data, boot, *, abstained=False):
     the rankings, because no method could find them and none should lose by them.
     """
     causal, large, z, n = data['kind'] > 0, data['kind'] == 1, data['z'], data['n']
-    blocks, m = pip.shape
     ties = np.random.default_rng(872).random(pip.shape)
-    out = dict(ap=ap(large, pip, data['kind'] != 2, boot),
-               region_ap=ap(large.any(1)[:, None], pip.max(1)[:, None], np.ones((blocks, 1), bool),
-                            boot))
+    eligible = data['kind'] != 2
+    target = large.any(1, keepdims=True)
+    # v2 localises blocks with a large effect, excluding small effects just as
+    # in variant AP. If a block contains only small effects it has no eligible
+    # score. Keep v1 for exact historical comparisons and the decoy audit.
+    best = np.max(pip, axis=1, where=eligible, initial=0., keepdims=True)
+    out = dict(ap=ap(large, pip, eligible, boot),
+               region_ap=ap(target, best, eligible.any(1, keepdims=True), boot),
+               region_ap_v1=ap(target, pip.max(1, keepdims=True), np.ones_like(target), boot))
 
     # Does the causal variant beat its best tag? Ties count half.
     block, j, k, tag = data['rivals'].T

@@ -240,6 +240,11 @@ with `--expected-grid`. Retain refusals and failed fits. Keep them out of
 variant selection for prediction. Use new targets for assessment after a
 scoring change and label historical replays as diagnostics.
 
+Regional AP v2 targets blocks with a large effect. Freeze this endpoint
+separately from variant AP. Both exclude small-effect markers from the
+ranking. Keep v1 for historical comparisons and retain the decoy results
+for both versions. See [arena score replay](arena.md#replaying-an-older-arena).
+
 ### Cohort coverage
 
 A paired meta-analysis round must fix marker coverage and the membership
