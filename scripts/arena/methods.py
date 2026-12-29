@@ -3,12 +3,15 @@
 Executables come from the environment so the repository pins nothing private:
 RSCRIPT, GCTB, FM_SPARSE (Functional BEATRICE checkout), FM_INF (author source).
 """
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
@@ -76,52 +79,142 @@ def tags(r, names):
     return ''.join(lines)
 
 
-def write_tags(path, r, names):
-    """Opt-in native pair export for a C-order .npy stack opened by eigen()."""
+def _identity(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def write_tags(path, r, names, *, source=None):
+    """Export tag pairs from the same read-only mapping used by eigen()."""
     exe = os.environ.get('FM_LDTAGS')
     if not exe:
         path.write_text(tags(r, names))
         return
     if (not isinstance(r, np.memmap) or r.dtype != '<f8' or not r.flags.c_contiguous
-            or r.ndim != 3 or r.shape[1] != r.shape[2] or len(names) != np.prod(r.shape[:2])):
-        raise ValueError('native LD tags need complete little-endian float64 blocks')
+            or r.mode != 'r' or r.ndim != 3 or not r.size or r.shape[1] != r.shape[2]
+            or len(names) != np.prod(r.shape[:2])):
+        raise ValueError('native LD tags need complete read-only little-endian float64 blocks')
     labels = '\n'.join(map(str, names))+'\n'
     if labels.count('\n') != len(names) or '\r' in labels:
         raise ValueError('unexpected newline in marker ID')
     req = struct.pack('<QQ', r.offset, r.shape[1])+labels.encode()
-    # eigen() publishes ldm.info only after all component files have succeeded.
-    with path.open('wb') as out:
-        subprocess.run([exe, r.filename], input=req, stdout=out, check=True)
+    # A pathname may have been replaced since np.load(). Pin the descriptor
+    # through the child process, including its open of the underlying mapping.
+    with open(r.filename, 'rb') as f, TemporaryDirectory(dir=path.parent) as tmp:
+        fd = f.fileno()
+        before = _identity(os.fstat(fd))
+        if source is None:
+            # Standalone callers lack the pre-load identity recorded by eigen.
+            current = np.load(r.filename, mmap_mode='r')
+            if (current.shape != r.shape or current.dtype != r.dtype or current.offset != r.offset
+                    or not current.flags.c_contiguous or not np.array_equal(current, r)):
+                raise ValueError('LD mapping differs from backing file')
+        elif before != source:
+            raise ValueError('LD file changed during preparation')
+        staged = Path(tmp)/'pairs'
+        with staged.open('wb') as out:
+            subprocess.run([exe, f'/dev/fd/{fd}'], pass_fds=(fd,), input=req, stdout=out, check=True)
+        if before != _identity(os.stat(r.filename)):
+            raise ValueError('LD file changed during preparation')
+        with staged.open('rb') as out:
+            if out.readline(64) != b'SNP1 SNP2 LDcorrelation\n':
+                raise ValueError('missing native pair header')
+        staged.replace(path)
 
 
-def eigen(ld, scan, freq):
-    """Write GCTB's eigen LD from the matrices the other methods read."""
+def _files(folder, blocks):
+    names = ['ldm.info', 'snp.info', 'rsq0.5.pwld']
+    names.extend(f'block{i+1}.eigen.bin' for i in range(blocks))
+    result = {}
+    for name in names:
+        h = hashlib.sha256()
+        with (folder/name).open('rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        result[name] = h.hexdigest()
+    return result
+
+
+def eigen(ld, scan, freq, threads=1):
+    """Prepare a complete, input-bound GCTB panel and publish it once."""
     dest = Path(str(ld)[:-4]+'-gctb')
     size = Path(ld).stem.split('-')[1]
     panel_n = int(size) if size.isdigit() else int(scan.n.iloc[0])
-    if (dest/'ldm.info').exists():
-        return dest
-    dest.mkdir(exist_ok=True)
-    r, m = np.load(ld, mmap_mode='r'), int((scan.block == 0).sum())
-    for i in range(len(r)):
-        w, v = np.linalg.eigh(np.array(r[i]))
+    source = _identity(os.stat(ld))
+    r = np.load(ld, mmap_mode='r')
+    if (r.ndim != 3 or not r.size or r.shape[1] != r.shape[2] or not r.flags.c_contiguous
+            or not np.array_equal(scan.block, np.repeat(np.arange(len(r)), r.shape[1]))
+            or not scan.snp.is_unique or scan.snp.isna().any()
+            or scan.snp.astype(str).str.contains(r'\s|^$').any()):
+        raise ValueError('invalid LD layout, block order or marker identifiers')
+    m = r.shape[1]
+    ix = np.arange(len(scan))
+    snps = pd.DataFrame(dict(Chrom=scan.chrom, ID=scan.snp, Index=ix % m, GenPos=0,
+                             PhysPos=scan.pos, A1='A', A2='C', A1Freq=freq, N=panel_n,
+                             Block=scan.block+1)).to_csv(sep='\t', index=False).encode()
+    inputs = dict(version=1, shape=list(r.shape), dtype=r.dtype.str,
+                  ld=hashlib.sha256(r).hexdigest(), snps=hashlib.sha256(snps).hexdigest())
+
+    def unchanged():
+        if _identity(os.stat(ld)) != source:
+            raise ValueError('LD file changed during preparation')
+
+    def validate():
+        try:
+            saved = json.loads((dest/'arena.json').read_text())
+            if saved == dict(inputs=inputs, files=_files(dest, len(r))):
+                unchanged()
+                return dest
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass
+        raise ValueError('stale or incomplete GCTB panel, use a fresh directory')
+
+    if dest.exists():
+        return validate()
+    with TemporaryDirectory(dir=dest.parent) as tmp:
+        staged = Path(tmp)/'panel'
+        staged.mkdir()
+        _build(staged, r, scan, m, source, threads)
+        (staged/'snp.info').write_bytes(snps)
+        receipt = dict(inputs=inputs, files=_files(staged, len(r)))
+        (staged/'arena.json').write_text(json.dumps(receipt))
+        unchanged()
+        try:
+            staged.rename(dest)
+        except OSError:
+            # Another worker may have won publication. Never mix its files
+            # with ours, and only accept a complete matching panel.
+            if not dest.is_dir():
+                raise
+            return validate()
+    return dest
+
+
+def _build(dest, r, scan, m, source, threads):
+    def decompose(i):
+        block = np.array(r[i])
+        if not np.isfinite(block).all():
+            raise ValueError('nonfinite LD')
+        w, v = np.linalg.eigh(block)
         w, v = w[::-1], v[:, ::-1]
         total = w[w > 0].sum()
         k = min(int(np.searchsorted(np.cumsum(np.maximum(w, 0))/total, .995))+1, (w > 1e-8).sum())
         with (dest/f'block{i+1}.eigen.bin').open('wb') as f:
             f.write(struct.pack('<iiff', m, k, total, .995))
             f.write(w[:k].astype('<f4').tobytes()+v[:, :k].T.astype('<f4').tobytes())
-    write_tags(dest/'rsq0.5.pwld', r, scan.snp.to_numpy())
+
+    if threads == 1:
+        for i in range(len(r)):
+            decompose(i)
+    else:
+        with ThreadPoolExecutor(max_workers=min(threads, len(r))) as pool:
+            list(pool.map(decompose, range(len(r))))
+    write_tags(dest/'rsq0.5.pwld', r, scan.snp.to_numpy(), source=source)
     ix = np.arange(len(scan))
-    pd.DataFrame(dict(Chrom=scan.chrom, ID=scan.snp, Index=ix % m, GenPos=0, PhysPos=scan.pos,
-                      A1='A', A2='C', A1Freq=freq, N=panel_n, Block=scan.block+1)
-                 ).to_csv(dest/'snp.info', sep='\t', index=False)
     first = scan[ix % m == 0]
     pd.DataFrame(dict(Block=first.block+1, Chrom=first.chrom, StartSnpIdx=ix[ix % m == 0],
                       StartSnpID=first.snp, EndSnpIdx=ix[ix % m == m-1],
                       EndSnpID=scan.snp[ix % m == m-1].values, NumSnps=m)
                  ).to_csv(dest/'ldm.info', sep='\t', index=False)
-    return dest
 
 
 def gctb(scan, ld, out, threads, mode, name, annotated=True):
@@ -130,7 +223,10 @@ def gctb(scan, ld, out, threads, mode, name, annotated=True):
     ma = dict(SNP=scan.snp, A1='A', A2='C', freq=f, b=scan.z*se, se=se,
               p=2*norm.sf(abs(scan.z)), N=n)
     pd.DataFrame(ma).to_csv(out/f'{name}.ma', sep='\t', index=False)
-    args = [os.environ['GCTB'], *mode, '--ldm-eigen', eigen(ld, scan, f),
+    # Avoid a pool of nested multithreaded BLAS calls in unpinned environments.
+    limits = ('OMP_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')
+    workers = threads if all(os.getenv(k) == '1' for k in limits) else 1
+    args = [os.environ['GCTB'], *mode, '--ldm-eigen', eigen(ld, scan, f, workers),
             '--gwas-summary', out/f'{name}.ma', '--seed', 47, '--thread', threads,
             '--out', out/name]
     if annotated:
