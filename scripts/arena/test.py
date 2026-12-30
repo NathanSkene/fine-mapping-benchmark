@@ -275,6 +275,34 @@ class Arena(unittest.TestCase):
                            got['base']['recall_claimed10'][0])
         self.assertEqual(a['overconfident', 'excess_fdp'], 'pass')
 
+    def test_regional_target_and_oracle(self):
+        # Mixed, small plus nulls, entirely null, and no eligible markers.
+        kind = np.array([[1, 2, 0], [2, 0, 0], [0, 0, 0], [2, 2, 2]])
+        b = np.choose(kind, [0., .03, .001])
+        r = np.tile(np.eye(3), (4, 1, 1))
+        data = dict(kind=kind, b=b, r=r, ref=r, shift=r, z=b*100, n=run.N)
+        data['rivals'] = score.rivals(data)
+        boot = np.array([[1., 1., 1., 1.], [2., 1., 0., 1.], [0., 0., 0., 4.]])
+        oracle = score.evaluate(*decoys.oracle(b), data, boot)[0]
+        np.testing.assert_allclose(oracle['region_ap'], [1., 1., np.nan])
+        np.testing.assert_allclose(oracle['region_ap_v1'], [1/3, .5, np.nan])
+        # All tied. Only the wholly small block is excluded in v2. The block
+        # containing a small effect and two nulls remains a negative example.
+        zero = np.zeros_like(b)
+        tied = score.evaluate(zero, zero, data, boot)[0]
+        np.testing.assert_allclose(tied['region_ap'], [1/3, 2/3, np.nan])
+        np.testing.assert_allclose(tied['region_ap_v1'], [.25, .5, np.nan])
+        # Changing only small-effect probabilities cannot change regional v2.
+        p = np.where(kind == 1, .6, np.where(kind == 2, .99, .1))
+        low = score.evaluate(np.where(kind == 2, 0., p), b, data, boot)[0]
+        high = score.evaluate(p, b, data, boot)[0]
+        np.testing.assert_array_equal(low['region_ap'], high['region_ap'])
+        self.assertGreater(low['region_ap_v1'][0], high['region_ap_v1'][0])
+        data.update(kind=np.full_like(kind, 2), b=np.full_like(b, .001))
+        data['rivals'] = score.rivals(data)
+        small = score.evaluate(p, b, data, boot)[0]
+        self.assertTrue(np.isnan(small['region_ap']).all())
+
     def test_ties_go_to_larger_effects(self):
         # An oracle is certain of every causal variant. Its short list must hold the big ones.
         b = np.zeros((2, 80))
@@ -649,6 +677,26 @@ class TestScoringIntegrity(unittest.TestCase):
                 run.fit(self.root, 'sparse-1', 'exact', ['susie'], 1)
             with self.assertRaisesRegex(ValueError, 'plain fit changed'):
                 run.assess(self.job)
+
+    def test_versioned_tables_preserve_historical_outputs(self):
+        old = {self.root/f'{name}.csv': b'region_ap\n0.4\n'
+               for name in ('leaderboard', 'pooled', 'audit')}
+        for path, content in old.items():
+            path.write_bytes(content)
+        with self.assertRaisesRegex(FileExistsError, 'score-dir'):
+            run.summarise(self.root, base='marginal', boots=10)
+        dest = self.root/'diagnostics'/'v2'
+        run.summarise(self.root, base='marginal', boots=10, score_dir=dest)
+        for path, content in old.items():
+            self.assertEqual(path.read_bytes(), content)
+        for key in ('pooled', 'leaderboard'):
+            d = pd.read_csv(dest/f'{key}.csv')
+            # Without small effects the two definitions agree exactly.
+            np.testing.assert_array_equal(d.region_ap, d.region_ap_v1)
+        controls = pd.read_csv(dest/'audit.csv')
+        self.assertEqual(len(controls), 65)
+        self.assertEqual((controls.metric == 'region_ap_v1').sum(), 5)
+        self.assertEqual((controls.metric == 'region_ap').sum(), 5)
 
     def test_frozen_grid_catches_missing_cell_before_publish(self):
         path = self.root/'grid.csv'

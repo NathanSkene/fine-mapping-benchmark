@@ -148,6 +148,17 @@ against that receipt.
 - `ap`: average precision for large effects. This is the primary metric, and
   `ap_gain` is the paired difference from SuSiE with a 95% interval. The interval
   resamples LD blocks once for all seeds, because seeds share blocks.
+- `region_ap` (v2) measures localisation of LD blocks containing at least
+  one large effect. Rank each block by the highest PIP among markers that
+  are eligible for variant AP. Omit small effects from this maximum.
+  A block with small effects and null markers stays a negative example,
+  ranked on its null markers. A block consisting entirely of small effects
+  has no eligible marker and drops out of this ranking. A draw without any
+  positive blocks has undefined AP. Only the assessor uses these labels.
+- `region_ap_v1` retains the old maximum across every marker, including
+  small effects. A method can correctly call a small effect in a negative
+  block, so this definition can penalise the oracle. Use it to reproduce
+  historical diagnostics. Both versions appear in the planted comparisons.
 - `beats_tag`: how often a strong causal variant (N b^2 >= 30) has a higher PIP
   than its best tag. `beats_tag_0.95` is the same for tags with r2 0.95 to 0.99.
   A half is a coin toss. With one signal in a block, marginal z does about as well as any
@@ -159,6 +170,23 @@ against that receipt.
   first.
 - `log_loss` moves with background PIP and with exact zeros, which SuSiE reports
   by design. It audits certainty. Do not rank methods on it.
+
+### Replaying an older arena
+
+In historical tables without `region_ap_v1`, the `region_ap` column
+meant v1. The scorer refuses to overwrite those tables or partial sets of
+tables. Pass a fresh output directory to write the leaderboard, audit and
+pooled scores side by side with the originals. For example, to diagnose
+old positional results with the registered grid, use
+
+```sh
+python run.py score ROOT --expected-grid GRID.csv --allow-legacy --score-dir REPLAY
+```
+
+This is a retrospective check. Use a fresh round and prespecify which
+version to report before ranking any new results. Swapping a causal
+variant and a tag in the same block need not change a region maximum.
+A regional ranking cannot establish variant-level localisation.
 
 ## Checking the metrics
 
