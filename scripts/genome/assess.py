@@ -126,6 +126,97 @@ def calibration(truth, scores):
     return out
 
 
+def credible_sets(truth, scan, run, name):
+    """Validate and summarize exported credible sets (SuSiE/PolyFun .cs.tsv or GWFM .lcs)."""
+    scan_snps = set(scan.SNP.astype(str))
+    truth_snps = set(scan.SNP[truth.astype(bool)].astype(str))
+    total_causal = int(truth.sum())
+    if name in ('susie', 'polyfun'):
+        path = run / f'{name}.cs.tsv'
+        if not path.is_file():
+            return None
+        df = pd.read_csv(path, sep='\t', keep_default_na=False)
+        expected = ['block', 'cs_id', 'size', 'coverage', 'min_abs_corr', 'median_abs_corr', 'snps']
+        require(list(df.columns) == expected, f'{name}.cs.tsv schema mismatch')
+        source = 'susie_cs'
+        sizes, covs, purities = [], [], []
+        true_cs = 0
+        covered = set()
+        for row in df.itertuples(index=False):
+            size = int(row.size)
+            cov = float(row.coverage)
+            min_r = float(row.min_abs_corr)
+            med_r = float(row.median_abs_corr)
+            members = [s.strip() for s in str(row.snps).split(',') if s.strip()]
+            require(size >= 1 and len(members) == size and len(set(members)) == size,
+                    f'{name}.cs.tsv invalid CS size or duplicate SNP')
+            require(all(s in scan_snps for s in members), f'{name}.cs.tsv unknown SNP')
+            require(np.isfinite(cov) and 0.0 <= cov <= 1.0, f'{name}.cs.tsv invalid coverage')
+            require(np.isfinite(min_r) and 0.0 <= min_r <= 1.0 and
+                    np.isfinite(med_r) and 0.0 <= med_r <= 1.0,
+                    f'{name}.cs.tsv invalid purity')
+            hits = truth_snps.intersection(members)
+            if hits:
+                true_cs += 1
+                covered.update(hits)
+            sizes.append(size)
+            covs.append(cov)
+            purities.append(min_r)
+        unconverged = 0
+    elif name == 'gwfm':
+        path = run / 'gwfm.lcs'
+        if not path.is_file():
+            return None
+        text = path.read_text().strip()
+        if not text:
+            df = pd.DataFrame(columns=['CS', 'Size', 'PIP', 'PEP', 'NumUnconvgSNPs', 'SNP'])
+        else:
+            df = pd.read_csv(path, sep=r'\s+')
+            require({'CS', 'Size', 'PIP', 'PEP', 'NumUnconvgSNPs', 'SNP'}.issubset(df.columns),
+                    'gwfm.lcs schema mismatch')
+        source = 'gwfm_lcs'
+        sizes, covs, purities = [], [], []
+        true_cs = 0
+        covered = set()
+        unconverged = 0
+        for row in df.itertuples(index=False):
+            size = int(row.Size)
+            pep = float(row.PEP)
+            unconv = int(row.NumUnconvgSNPs)
+            members = [s.strip() for s in str(row.SNP).split(',') if s.strip()]
+            require(size >= 1 and len(members) == size and len(set(members)) == size,
+                    'gwfm.lcs invalid CS size or duplicate SNP')
+            require(all(s in scan_snps for s in members), 'gwfm.lcs unknown SNP')
+            require(np.isfinite(pep) and 0.0 <= pep <= 1.0 and unconv >= 0,
+                    'gwfm.lcs invalid PEP or NumUnconvgSNPs')
+            hits = truth_snps.intersection(members)
+            if hits:
+                true_cs += 1
+                covered.update(hits)
+            if unconv > 0:
+                unconverged += 1
+            sizes.append(size)
+            covs.append(pep)
+    else:
+        return None
+    n_cs = len(sizes)
+    return dict(
+        method=name,
+        source=source,
+        n_cs=n_cs,
+        true_cs=true_cs,
+        false_cs=n_cs - true_cs,
+        empirical_coverage=true_cs / n_cs if n_cs else np.nan,
+        causal_covered=len(covered),
+        recall_cs=len(covered) / total_causal if total_causal else np.nan,
+        mean_size=float(np.mean(sizes)) if n_cs else np.nan,
+        median_size=float(np.median(sizes)) if n_cs else np.nan,
+        claimed_coverage=float(np.mean(covs)) if n_cs else np.nan,
+        mean_min_abs_corr=float(np.mean(purities)) if purities else np.nan,
+        unconverged_cs=unconverged,
+    )
+
+
 def assess(run, destination, candidate=None):
     private = Path('assessor')/run
     verify(run, private)
@@ -141,7 +232,7 @@ def assess(run, destination, candidate=None):
         require((private/'train.npy').exists() and (private/'truth.npy').exists(), 'simulation labels')
     q = np.load('assessor/design.npz')['q']
     require(len(y) == len(sample)-n and np.max(abs(q.T @ yt)) < 1e-6, 'training baseline')
-    stats, selections, native, status, fm = [], {}, {}, [], []
+    stats, selections, native, status, fm, cs_summary = [], {}, {}, [], [], []
     ties = np.random.default_rng(872).random(len(scan))
     truth = np.load(private/'truth.npy') if (private/'truth.npy').exists() else None
     blocks = np.concatenate([load_chr(c).block for c in range(1, 23)])
@@ -169,18 +260,23 @@ def assess(run, destination, candidate=None):
             for k in BUDGETS:
                 row['hits_at_'+str(k)] = int(truth[order[:k]].sum())
             fm.append(row)
+            cs_row = credible_sets(truth, scan, run, name)
+            if cs_row is not None:
+                cs_summary.append(cs_row)
         for k in BUDGETS:
             selections[name, 'ridge'+str(k)] = np.sort(order[:k])
         if w is not None:
             native[name, 'native'] = w
     receipts = {p.name: digest(p) for p in run.iterdir() if p.is_file() and
-                p.suffix in ['.tsv','.snpRes','.parRes','.json']}
+                p.suffix in ['.tsv','.snpRes','.parRes','.lcs','.json']}
     if candidate is not None:
         receipts['candidate_receipt'] = digest(candidate/'receipt.json')
     (destination/'receipts.json').write_text(json.dumps(receipts, indent=2))
     pd.DataFrame(status).to_csv(destination/'status.csv', index=False)
     if fm:
         pd.DataFrame(fm).to_csv(destination/'mapping.csv', index=False)
+    if cs_summary:
+        pd.DataFrame(cs_summary).to_csv(destination/'credible_sets.csv', index=False)
     selected = np.unique(np.concatenate(list(selections.values())))
     scores = {key:np.zeros(len(y)) for key in native}
     a, b = [], []

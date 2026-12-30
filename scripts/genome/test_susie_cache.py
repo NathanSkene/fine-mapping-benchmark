@@ -96,14 +96,23 @@ class Cache(unittest.TestCase):
         predictions = []
         for method in ('susie', 'polyfun'):
             output = self.cell / f'{method}.tsv'
+            cs_out = self.cell / f'{method}.cs.tsv'
             self.r('susie.R', 'cell', method)
             reference = output.read_bytes()
+            cs_ref = cs_out.read_bytes()
             output.unlink()
+            cs_out.unlink()
             self.r('susie.R', 'cell', method, **cached)
             self.assertEqual(reference, output.read_bytes())
+            self.assertEqual(cs_ref, cs_out.read_bytes())
             df = pd.read_csv(output, sep='\t')
             self.assertEqual(len(df), 22*29)
             self.assertGreater(df.PIP.max(), 0.8)
+            cs_df = pd.read_csv(cs_out, sep='\t')
+            self.assertEqual(list(cs_df.columns),
+                             ['block', 'cs_id', 'size', 'coverage', 'min_abs_corr', 'median_abs_corr', 'snps'])
+            self.assertGreater(len(cs_df), 0)
+            self.assertTrue(((cs_df.coverage >= 0.95) & (cs_df.coverage <= 1.0)).all())
             predictions.append(reference)
         self.assertNotEqual(*predictions)
 
@@ -123,10 +132,12 @@ class Cache(unittest.TestCase):
     def test_reader_rejects_drift(self):
         cached = self.build()
         dest = self.cell / 'susie.tsv'
+        cs_dest = self.cell / 'susie.cs.tsv'
 
         def refuse(**opts):
             self.r('susie.R', 'cell', 'susie', fail=True, **opts)
             self.assertFalse(dest.exists())
+            self.assertFalse(cs_dest.exists())
 
         refuse(SUSIE_LD_CACHE='cache')
         refuse(SUSIE_LD_SHA256=cached['SUSIE_LD_SHA256'])

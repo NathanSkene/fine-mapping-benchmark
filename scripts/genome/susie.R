@@ -15,7 +15,8 @@ run <- args[1]
 scan <- read.delim(file.path(run, "scan.tsv"), stringsAsFactors = FALSE)
 stopifnot(!anyDuplicated(scan$SNP), identical(sort(unique(scan$CHR)), 1:22))
 output <- file.path(run, paste0(args[2], ".tsv"))
-stopifnot(!file.exists(output))
+cs_output <- file.path(run, paste0(args[2], ".cs.tsv"))
+stopifnot(!file.exists(output), !file.exists(cs_output))
 cache <- Sys.getenv("SUSIE_LD_CACHE", NA_character_)
 pin <- Sys.getenv("SUSIE_LD_SHA256", NA_character_)
 cached <- !is.na(cache) || !is.na(pin)
@@ -27,9 +28,12 @@ if (cached) {
   # Never publish a partial cached prediction, even on a late checksum failure.
   destination <- output
   output <- paste0(destination, ".part")
-  stopifnot(!file.exists(output))
+  cs_destination <- cs_output
+  cs_output <- paste0(cs_destination, ".part")
+  stopifnot(!file.exists(output), !file.exists(cs_output))
 }
 failed <- integer()
+cs_rows <- list()
 for (chr in 1:22) {
   prefix <- paste0("discovery/ref.", chr)
   sites <- read.delim(paste0(prefix, ".tsv"))
@@ -70,21 +74,49 @@ for (chr in 1:22) {
       fit <- susieR::susie_rss(z = d$Z[i], R = if (cached) ld else cor(x), n = n, L = 10L,
         prior_weights = prior, estimate_residual_variance = FALSE, max_iter = 200)
       stopifnot(isTRUE(fit$converged))
-      data.frame(SNP=d$SNP[i], A1=d$A1[i], A2=d$A2[i], PIP=susieR::susie_get_pip(fit),
-                 A1Effect=susieR::susie_get_posterior_mean(fit)/scale)
+      cs_block <- NULL
+      if (!is.null(fit$sets$cs) && length(fit$sets$cs) > 0) {
+        cs_list <- fit$sets$cs
+        cs_names <- names(cs_list)
+        if (is.null(cs_names)) cs_names <- paste0("L", seq_along(cs_list))
+        pur <- fit$sets$purity
+        cs_block <- data.frame(
+          block = rep.int(block, length(cs_list)),
+          cs_id = cs_names,
+          size = vapply(cs_list, length, integer(1)),
+          coverage = as.numeric(fit$sets$coverage),
+          min_abs_corr = as.numeric(pur$min.abs.corr),
+          median_abs_corr = as.numeric(pur$median.abs.corr),
+          snps = vapply(cs_list, function(idx) paste(d$SNP[i][idx], collapse = ","), character(1)),
+          stringsAsFactors = FALSE
+        )
+      }
+      list(
+        variants = data.frame(SNP=d$SNP[i], A1=d$A1[i], A2=d$A2[i], PIP=susieR::susie_get_pip(fit),
+                              A1Effect=susieR::susie_get_posterior_mean(fit)/scale),
+        cs = cs_block
+      )
     }, error = function(e) {
       message("Block ", block, " failed. ", conditionMessage(e))
       NULL
     })
     if (is.null(result)) failed <- c(failed, block) else {
-      write.table(result, output, append=file.exists(output), col.names=!file.exists(output),
+      write.table(result$variants, output, append=file.exists(output), col.names=!file.exists(output),
                   quote=FALSE, row.names=FALSE, sep="\t")
+      if (!is.null(result$cs)) cs_rows[[length(cs_rows) + 1L]] <- result$cs
     }
   }
   if (!cached) close(con)
   message("Finished chromosome ", chr)
 }
 if (length(failed)) stop("Incomplete blocks ", paste(failed, collapse=", "))
+cs_df <- if (length(cs_rows) > 0) do.call(rbind, cs_rows) else data.frame(
+  block = integer(), cs_id = character(), size = integer(), coverage = numeric(),
+  min_abs_corr = numeric(), median_abs_corr = numeric(), snps = character(),
+  stringsAsFactors = FALSE
+)
+write.table(cs_df, cs_output, quote=FALSE, row.names=FALSE, sep="\t")
 if (cached) {
-  stopifnot(file.link(output, destination), file.remove(output))
+  stopifnot(file.link(output, destination), file.remove(output),
+            file.link(cs_output, cs_destination), file.remove(cs_output))
 }
