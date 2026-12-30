@@ -327,11 +327,19 @@ class Arena(unittest.TestCase):
             self.assertTrue((seen[0][scan.mark == 0] == 1).all())
             self.assertAlmostEqual(np.log(seen[0][first & (scan.mark == 1)][0]/20), 0, delta=.7)
 
-    def test_abstention(self):
+    def test_submitted_zero_and_abstention(self):
         zero = np.zeros_like(self.b)
         m = score.evaluate(zero, zero, self.data, np.ones((1, len(zero))))[0]
         self.assertEqual((m['true_90'][0], m['miscalibration'][0], m['r2_native'][0]), (0, 0, 0))
         self.assertLess(m['ap'][0], .02)
+        self.assertTrue(np.isfinite(m['log_loss'][0]))
+        boot = score.resamples(len(zero), 5)
+        missing = score.evaluate(zero, zero, self.data, boot, abstained=True)[0]
+        for key, values in missing.items():
+            if key in ('true_90', 'false_90', 'false_tag_90') or key.startswith('r2_'):
+                self.assertTrue((values == 0).all(), key)
+            else:
+                self.assertTrue(np.isnan(values).all(), key)
 
     def test_gctb_eigen(self):
         with tempfile.TemporaryDirectory() as d:
@@ -397,7 +405,11 @@ class Arena(unittest.TestCase):
             pooled = pooled.loc['sparse']
             self.assertEqual(pooled.refused['exact', 'needy'], 1)
             self.assertEqual(pooled.failed['exact', 'broken'], 1)
-            self.assertLess(pooled.ap_gain_high['exact', 'broken'], 0)
+            for method in ('needy', 'broken'):
+                row = pooled.loc['exact', method]
+                self.assertEqual((row.answered, row.availability), (0, 0))
+                self.assertTrue(np.isnan(row.ap_gain_high))
+                self.assertTrue(np.isnan(row.log_loss))
             t = pd.read_csv(root/'leaderboard.csv')
             t = t[(t.ld == 'exact') & (t.cell == 'sparse-1')].set_index('method')
             self.assertEqual(t.status.to_dict(), dict(
@@ -460,6 +472,45 @@ class TestScoringIntegrity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stale'):
             run.assess(self.job)
 
+    def test_partial_answers_and_incomplete_reference(self):
+        # Both methods call the planted effect perfectly in the first cell.
+        # One then refuses and another fails on an identical second scan.
+        def answer(s, *_):
+            p = (s.snp == 'a').to_numpy(float)
+            return p, .03*p, {}
+
+        def refuse(*args):
+            raise methods.Refused('no answer')
+
+        full = ('test', answer)
+        other = self.root/'sparse-2'/'exact'
+        other.mkdir(parents=True)
+        (other/'scan.csv').write_bytes((self.out/'scan.csv').read_bytes())
+        (other.parent/'truth.npz').write_bytes((self.out.parent/'truth.npz').read_bytes())
+        with mock.patch.dict(methods.METHODS, susie=full, partial=full, crash=full):
+            run.fit(self.root, 'sparse-1', 'exact', ['susie', 'partial', 'crash'], 1)
+            with mock.patch.dict(methods.METHODS, partial=('test', refuse),
+                                 crash=('test', lambda *_: 1/0)):
+                run.fit(self.root, 'sparse-2', 'exact', ['marginal', 'susie', 'partial', 'crash'], 1)
+            run.summarise(self.root, boots=10)
+            pooled = pd.read_csv(self.root/'pooled.csv').set_index('method')
+            self.assertEqual((pooled.loc['susie'].answered, pooled.loc['susie'].availability), (2, 1))
+            self.assertEqual(pooled.loc['susie'].ap, 1)
+            for name in ('partial', 'crash'):
+                row = pooled.loc[name]
+                self.assertEqual((row.seeds, row.answered, row.availability), (2, 1, .5))
+                self.assertEqual((row.true_90, row.false_90), (1, 0))
+                self.assertAlmostEqual(row.r2_native, .5)
+                quality = ['ap', 'region_ap', 'beats_tag', 'expected_false_90', 'miscalibration',
+                           'fdp_claimed10', 'pip_sum', 'log_loss', 'excess_fdp', 'recall_claimed10']
+                self.assertTrue(row[quality].isna().all())
+                self.assertTrue(row.filter(like='_gain').isna().all())
+            # An incomplete comparator also invalidates gains for a complete method.
+            run.summarise(self.root, base='partial', boots=10)
+            complete = pd.read_csv(self.root/'pooled.csv').set_index('method').loc['susie']
+            self.assertEqual((complete.ap, complete.true_90), (1, 2))
+            self.assertTrue(complete.filter(like='_gain').isna().all())
+
     def test_null_draw_has_no_recall_or_prediction_target(self):
         b = np.array([[.1, 0.], [0., 0.]])
         r = np.tile(np.eye(2), (2, 1, 1))
@@ -473,9 +524,13 @@ class TestScoringIntegrity(unittest.TestCase):
                 m = score.evaluate((x != 0).astype(float), x, data, boot, abstained=abstained)[0]
                 for key in ('recall_claimed10', 'r2_native', 'r2_lead', 'r2_budget_shift'):
                     self.assertTrue(np.isnan(m[key][1]), key)
-                self.assertEqual(m['recall_claimed10'][0], int(not abstained))
                 d, lo, hi = score.contrast(m, m, 'ap')
-                self.assertEqual(d, 0.)
+                if abstained:
+                    self.assertTrue(np.isnan(m['recall_claimed10'][0]))
+                    self.assertTrue(np.isnan(d))
+                else:
+                    self.assertEqual(m['recall_claimed10'][0], 1)
+                    self.assertEqual(d, 0.)
                 self.assertTrue(np.isnan(lo) and np.isnan(hi))
 
     def test_scan_identity_and_order(self):

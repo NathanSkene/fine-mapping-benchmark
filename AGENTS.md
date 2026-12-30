@@ -11,6 +11,10 @@ For GCTB run audits use the independent-seed tests in scripts/arena/test.py.
 Check marker coverage, allele alignment, common inputs and settings. Keep
 the primary prediction separate from exploratory averages.
 
+For arena availability, test partial, failed and refused answers and an
+incomplete reference. Keep call and deployment totals over all attempts.
+Never impute rankings, calibration or log loss for absent predictions.
+
 For scripts/genome run python scripts/genome/test.py and syntax-check the
 shell and PBS files. Use fresh private run directories, verify the input
 release ledger on the analysis host and keep every failed arm visible.

@@ -234,6 +234,11 @@ modes, marker density and simulation scenarios distinct.
 
 ### Arena registrations
 
+Report the fraction of registered attempts answered in each condition.
+Pool realised calls and deployment predictions over every attempt.
+Require complete answers for pooled ranking and posterior diagnostics,
+and complete answers from both methods for paired gains.
+
 Freeze a unique row for every planned cell, LD condition and method before
 simulation. Pass this CSV to the [arena scorer](arena.md#receipts-and-registration)
 with `--expected-grid`. Retain refusals and failed fits. Keep them out of

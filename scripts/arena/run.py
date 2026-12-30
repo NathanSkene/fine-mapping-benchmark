@@ -320,8 +320,12 @@ def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None, a
             row = dict(architecture=key[0], ld=key[1], method=name, seeds=len(runs), **{
                 s: sum(x['status'] == s for d in runs for x in d[2] if x['method'] == name)
                 for s in ('refused', 'failed')})
+            row['answered'] = row['seeds'] - row['refused'] - row['failed']
+            row['availability'] = row['answered']/row['seeds']
             row['role'] = next(x['role'] for x in runs[0][2] if x['method'] == name)
             for q in runs[0][3][name]:
+                # Ordinary reductions propagate missing quality metrics from either
+                # arm. Never switch to an answered-only denominator for a gain.
                 f = np.sum if q.endswith('_90') else np.mean
                 mine, theirs = [f([d[3][k][q] for d in runs], 0) for k in (name, base)]
                 row[q] = mine[0]
