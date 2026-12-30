@@ -294,3 +294,11 @@ interpreter and `R_LIBS` to the R package library if necessary. This runs the
 genome and arena tests, shell syntax checks, prospective round checks and
 an R package build and check. The script prints the log directory. Both
 hosted workflows require manual dispatch. Use only synthetic fixtures in CI.
+
+## Repeated discovery panels
+
+The [optional SuSiE LD cache](susie-cache.md) reuses raw LD across repeated
+scans of the same discovery panel. Bind its manifest digest to the trusted
+run record before fitting any arms. Use the same LD mode for every matched
+comparison. Keep preparation time and storage in the resource accounting.
+A cache mismatch is a failed attempt. Never change inputs to obtain a match.
