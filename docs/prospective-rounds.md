@@ -302,3 +302,15 @@ scans of the same discovery panel. Bind its manifest digest to the trusted
 run record before fitting any arms. Use the same LD mode for every matched
 comparison. Keep preparation time and storage in the resource accounting.
 A cache mismatch is a failed attempt. Never change inputs to obtain a match.
+
+## Credible-set coverage
+
+`scripts/genome/susie.R` exports 95% credible sets to `<method>.cs.tsv`
+(`block`, `cs_id`, `size`, `coverage`, `min_abs_corr`, `median_abs_corr`,
+`snps`) atomically alongside `<method>.tsv`, writing a header-only file when
+no credible sets pass purity and coverage. When truth labels and exported
+credible sets (`<method>.cs.tsv` or GCTB `gwfm.lcs`) are present,
+`scripts/genome/assess.py` validates membership and bounds and writes
+`credible_sets.csv` comparing total sets, empirical coverage, false sets,
+causal recall, size, purity and unconverged GWFM sets. Compare credible-set
+coverage alongside PIP calibration and null false-set counts.

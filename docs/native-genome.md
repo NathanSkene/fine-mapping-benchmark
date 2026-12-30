@@ -127,7 +127,12 @@ plain SuSiE within policy. These intervals condition on one fitted discovery
 sample. They do not account for population clusters, training uncertainty or
 multiple tests. Simulations add global and positive-block macro average
 precision with ties grouped by threshold, Brier score, PIP mass and the count
-of false calls at PIP at least 0.9. Interpret mixture membership carefully.
+of false calls at PIP at least 0.9. When credible-set files (`susie.cs.tsv`,
+`polyfun.cs.tsv` or `gwfm.lcs`) are present alongside simulation truth, the
+assessor validates every listed variant against `scan.tsv` and records
+`credible_sets.csv` (empirical coverage, false sets, causal recall, mean and
+median set size, claimed coverage, purity and unconverged GWFM sets) and
+includes the files in `receipts.json`. Interpret mixture membership carefully.
 Never pool these endpoints into a single rank.
 
 ## Execution

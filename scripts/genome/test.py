@@ -12,7 +12,7 @@ from scipy.stats import linregress
 
 import polyfun_diagnostic as diag
 from sparse_genome import read_odds
-from assess import calibration, verify, align, mapping, metrics, ridge
+from assess import calibration, credible_sets, verify, align, mapping, metrics, ridge
 from freeze import complete
 from settings import block_ld, settings
 from shuffle import shuffle
@@ -339,6 +339,77 @@ class Contracts(unittest.TestCase):
         self.assertEqual(stats['positive_blocks'], 1)
         self.assertEqual(stats['false_high'], 1)
         np.testing.assert_equal(overlap([4,5,6,7], [(4,6)]), [0,1,1,0])
+
+    def test_credible_sets(self):
+        scan = pd.DataFrame(dict(SNP=['s1', 's2', 's3', 's4'], A1='A', A2='G'))
+        truth = np.array([True, False, True, False])
+        null_truth = np.zeros(4, dtype=bool)
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            self.assertIsNone(credible_sets(truth, scan, run, 'susie'))
+            self.assertIsNone(credible_sets(truth, scan, run, 'gwfm'))
+            self.assertIsNone(credible_sets(truth, scan, run, 'fb'))
+
+            # SuSiE credible sets: 1 true (size 2), 1 false (size 1)
+            (run / 'susie.cs.tsv').write_text(
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n'
+                '1\tL1\t2\t0.96\t0.85\t0.90\ts1,s2\n'
+                '2\tL1\t1\t0.95\t1.00\t1.00\ts4\n'
+            )
+            res = credible_sets(truth, scan, run, 'susie')
+            self.assertEqual(res['source'], 'susie_cs')
+            self.assertEqual(res['n_cs'], 2)
+            self.assertEqual(res['true_cs'], 1)
+            self.assertEqual(res['false_cs'], 1)
+            self.assertAlmostEqual(res['empirical_coverage'], 0.5)
+            self.assertEqual(res['causal_covered'], 1)
+            self.assertAlmostEqual(res['recall_cs'], 0.5)
+            self.assertAlmostEqual(res['mean_size'], 1.5)
+            self.assertAlmostEqual(res['median_size'], 1.5)
+            self.assertAlmostEqual(res['claimed_coverage'], 0.955)
+            self.assertAlmostEqual(res['mean_min_abs_corr'], 0.925)
+            self.assertEqual(res['unconverged_cs'], 0)
+
+            # Null truth: all CS are false, recall is NaN
+            null_res = credible_sets(null_truth, scan, run, 'susie')
+            self.assertEqual(null_res['false_cs'], 2)
+            self.assertAlmostEqual(null_res['empirical_coverage'], 0.0)
+            self.assertTrue(np.isnan(null_res['recall_cs']))
+
+            # Header-only empty CS file: 0 CS
+            (run / 'polyfun.cs.tsv').write_text(
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n'
+            )
+            empty_res = credible_sets(truth, scan, run, 'polyfun')
+            self.assertEqual(empty_res['n_cs'], 0)
+            self.assertTrue(np.isnan(empty_res['empirical_coverage']))
+            self.assertAlmostEqual(empty_res['recall_cs'], 0.0)
+
+            # GWFM .lcs with 1 true CS (unconverged) and 1 false CS
+            (run / 'gwfm.lcs').write_text(
+                'CS Size PIP PGV PGVenrich PEP NumUnconvgSNPs SNP\n'
+                '1 2 1.10 0.05 100.0 0.91 1 s1,s2\n'
+                '2 1 0.95 0.02 50.0 0.80 0 s4\n'
+            )
+            g_res = credible_sets(truth, scan, run, 'gwfm')
+            self.assertEqual(g_res['source'], 'gwfm_lcs')
+            self.assertEqual(g_res['n_cs'], 2)
+            self.assertEqual(g_res['true_cs'], 1)
+            self.assertEqual(g_res['false_cs'], 1)
+            self.assertEqual(g_res['unconverged_cs'], 1)
+            self.assertTrue(np.isnan(g_res['mean_min_abs_corr']))
+
+            # Malformed CS files must raise ValueError
+            for bad in [
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t2\t0.95\t0.8\t0.9\ts1\n',
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t2\t0.95\t0.8\t0.9\ts1,s1\n',
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t1\t0.95\t0.8\t0.9\tmissing_snp\n',
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t1\t1.20\t0.8\t0.9\ts1\n',
+                'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t1\t0.95\t1.5\t0.9\ts1\n',
+            ]:
+                (run / 'susie.cs.tsv').write_text(bad)
+                with self.assertRaises(ValueError):
+                    credible_sets(truth, scan, run, 'susie')
 
 
 if __name__ == '__main__':
