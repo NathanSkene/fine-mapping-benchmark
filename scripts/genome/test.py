@@ -3,17 +3,161 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 from scipy.stats import linregress
 
+import polyfun_diagnostic as diag
 from sparse_genome import read_odds
 from assess import calibration, verify, align, mapping, metrics, ridge
 from freeze import complete
 from settings import block_ld, settings
 from shuffle import shuffle
 from prepare import overlap, pack, read_bed, regress, residual, split, unpack
+
+
+class PolyFunDiagnostic(unittest.TestCase):
+    def test_eligibility(self):
+        log = ('in compute_h2_bins\nin _prop\ncat / tot, numer_delete_vals, denom_delete_vals\n'
+               'FloatingPointError: invalid value encountered in divide')
+        self.assertEqual(diag.primary_case('0', ''), 'control')
+        self.assertEqual(diag.primary_case('1', log), 'zero_total')
+        self.assertEqual(diag.primary_case('1', 'in delete_values_to_pseudovalues\n'+log),
+                         'zero_delete')
+        for code, text in [('1', 'out of memory'), ('2', log), ('1', log.replace('_prop', 'other'))]:
+            with self.assertRaises(ValueError):
+                diag.primary_case(code, text)
+
+    def test_only_undefined_summaries_are_missing(self):
+        class Healthy:
+            n_annot = 5
+
+            def _prop(self, *args):
+                return 'ordinary proportions'
+
+            def _enrichment(self, *args):
+                return 'ordinary enrichment'
+
+        rg = SimpleNamespace(Hsq=Healthy, jk=SimpleNamespace(LstsqJackknifeSlow=SimpleNamespace))
+        j = SimpleNamespace(chr_list=np.arange(1, 23), est_loco=np.ones((22, 6)),
+                            delete_values=np.ones((2, 6)))
+        cat = np.array([[1., 0., 0., 2., 1.]])
+        m = np.ones_like(cat)
+        control = diag.diagnostic_hsq(rg, 'control', {})()
+        self.assertEqual(control._prop(j, m, 10, cat, 4), 'ordinary proportions')
+        j.delete_values[0] = 0
+        j.est_loco[1, :5] = 0
+        before = j.est_loco.copy()
+        with self.assertRaises(ValueError):
+            control._prop(j, m, 10, cat, 4)
+        for case, amounts in [('zero_total', cat*0), ('zero_delete', cat)]:
+            record = {}
+            fit = diag.diagnostic_hsq(rg, case, record)()
+            prop, cov, se = fit._prop(j, m, 10, amounts, amounts.sum())
+            self.assertTrue(np.isnan(cov).all() and np.isnan(se).all())
+            self.assertEqual(record['zero_loco_chr'], [2])
+            self.assertEqual(record['delete_h2'], [0., .5])
+            if case == 'zero_total':
+                self.assertTrue(np.isnan(prop).all())
+                enrich, prevalence = fit._enrichment(m, 5, amounts, 0)
+                self.assertTrue(np.isnan(enrich).all())
+                np.testing.assert_array_equal(prevalence, m/5)
+            else:
+                np.testing.assert_array_equal(prop, cat/4)
+                self.assertEqual(fit._enrichment(m, 5, amounts, 4), 'ordinary enrichment')
+            np.testing.assert_array_equal(j.est_loco, before)
+        j.chr_list = j.chr_list[::-1]
+        with self.assertRaises(ValueError):
+            fit._prop(j, m, 10, cat, 4)
+
+    def test_insufficient_support(self):
+        for weights in [np.zeros((22, 5)), np.ones((21, 5)), np.full((22, 5), -1.),
+                        np.full((22, 5), np.nan)]:
+            with self.assertRaises(ValueError):
+                diag.summary_case(np.zeros((1, 5)), 0., np.zeros((2, 5)), weights)
+        raw = np.array([1., 0., 0.])
+        diag.verify_floor(raw, np.array([1., .01, .01])/1.02)
+        for initial, final in [(raw*0, raw), (raw, raw), (raw, np.ones(3)/3)]:
+            with self.assertRaises(ValueError):
+                diag.verify_floor(initial, final)
+
+    def test_bin_contract(self):
+        sites = pd.DataFrame([[1, 'a', 3, 'A', 'C'], [1, 'b', 6, 'C', 'T']], columns=diag.SITE)
+        bins = pd.concat([sites, pd.DataFrame(np.eye(2, 5), columns=diag.BINS)], axis=1)
+        counts = np.array([1, 1, 0, 0, 0])
+        weight = sites.assign(base=1.)
+        diag.check_bins(sites, bins, bins, counts, weight)
+        for bad in [bins.iloc[::-1], bins.assign(A1='T'), bins.rename(columns={'snpvar_bin1':'bad'}),
+                    bins.assign(snpvar_bin1=.5), bins.assign(snpvar_bin2=1)]:
+            with self.assertRaises(ValueError):
+                diag.check_bins(sites, bad, bins, counts, weight)
+        with self.assertRaises(ValueError):
+            diag.check_bins(sites, bins, bins, counts[::-1], weight)
+        with self.assertRaises(ValueError):
+            diag.check_bins(sites, bins, bins, counts, weight.assign(base=.1))
+
+    def test_private_target_and_uncached_fit(self):
+        with patch.dict('os.environ', SUSIE_LD_CACHE='elsewhere', SUSIE_LD_SHA256='foreign'):
+            env = diag.fit_env('projected')
+            self.assertNotIn('SUSIE_LD_CACHE', env)
+            self.assertNotIn('SUSIE_LD_SHA256', env)
+            self.assertEqual(env['BLOCK_LD'], 'projected')
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            primary = root/'primary'
+            primary.mkdir()
+            alias = root/'alias'
+            alias.symlink_to(primary, target_is_directory=True)
+            existing = root/'existing'
+            existing.mkdir()
+            for out in (primary, alias/'subfolder', existing):
+                with patch('sys.argv', ['diagnostic', '--polyfun', str(root/'polyfun'),
+                                        '--primary', str(primary), '--out', str(out),
+                                        '--logs', str(root/'logs'), '--registration',
+                                        str(root/'private'/'registration.json')]):
+                    with self.assertRaises((ValueError, FileExistsError)):
+                        diag.main()
+            self.assertEqual(list(primary.iterdir()), [])
+
+    def test_projected_release_and_fit_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root/'null-5'
+            source.mkdir()
+            (source/'scan.tsv').write_text('irrelevant\n')
+            (source/'block_ld.txt').write_text('projected\n')
+            reg = root/'registration.json'
+            reg.write_text(json.dumps(dict(trait='null', seed=5, methods=['polyfun'],
+                                           settings=dict(block_ld='projected'),
+                                           inputs={f'null-5/{p.name}': diag.digest(p)
+                                                   for p in source.iterdir()})))
+            stage = root/'stage'
+            stage.mkdir()
+            with patch.object(diag, 'digest', side_effect=lambda path:
+                              'mismatch' if str(path) == 'discovery/q.tsv' else
+                              json.loads(reg.read_text())['inputs']['null-5/'+path.name]):
+                with self.assertRaisesRegex(ValueError, 'q.tsv registration'):
+                    diag.stage_inputs(source, stage, reg, True)
+
+            scan = pd.DataFrame(dict(SNP=['a'], A1=['C'], A2=['G']))
+            scan.assign(PIP=.4, A1Effect=-.1).to_csv(stage/'polyfun.tsv', sep='\t', index=False)
+            receipt = {'blocks': 1}
+            with patch.object(diag.subprocess, 'run'):
+                with self.assertRaisesRegex(ValueError, 'incomplete SuSiE'):
+                    diag.fit_secondary(root, stage, 'raw', scan, receipt)
+            self.assertNotIn('prediction_sha256', receipt)
+
+            def complete(*args, **kwargs):
+                for c in range(1, 23):
+                    print('Finished chromosome', c, file=kwargs['stdout'])
+
+            with patch.object(diag.subprocess, 'run', side_effect=complete):
+                diag.fit_secondary(root, stage, 'raw', scan, receipt)
+            self.assertEqual(receipt['prediction_sha256'], diag.digest(stage/'polyfun.tsv'))
+            self.assertEqual(receipt['converged_blocks'], 1)
 
 
 class Contracts(unittest.TestCase):
