@@ -245,7 +245,8 @@ def gctb(scan, ld, out, threads, mode, name, annotated=True):
             dict(dropped=int(d.PIP.isna().sum())))
 
 
-def fb(scan, ld, out, threads, name='fb', odds=None, given=False, external=False):
+def fb(scan, ld, out, threads, name='fb', odds=None, given=False, external=False,
+       fold_odds=False):
     """Diffuse Functional BEATRICE, with its own cross-fitted scale or the simulated one."""
     root = out/name
     root.mkdir()
@@ -272,6 +273,8 @@ def fb(scan, ld, out, threads, name='fb', odds=None, given=False, external=False
         cols.append('odds')
     pd.DataFrame(rows, columns=cols).to_csv(root/'manifest', sep='\t', index=False)
     scale = ['--estimate', root/'scale.csv']
+    if fold_odds:
+        scale.append('--fold-odds')
     if external:
         # Locked sensitivity from the previous dense-panel experiment.
         scale = ['--fraction', '.001', '--budget', str(.30*len(scan)/1376177)]
@@ -285,30 +288,42 @@ def fb(scan, ld, out, threads, name='fb', odds=None, given=False, external=False
         if 'unresolved architecture' in str(e):
             raise Refused('its scale estimate is below 3 SE on some chromosome') from e
         raise
-    d = pd.concat([pd.read_csv(root/f'out{b}'/'diffuse.csv') for b in scan.block.unique()])
-    assert np.array_equal(d.variant_names, scan.snp)
+    d = pd.concat([pd.read_csv(root/f'out{b}'/'diffuse.csv', dtype={'variant_names': str},
+                                keep_default_na=False) for b in scan.block.unique()])
+    if not np.array_equal(d.variant_names, scan.snp):
+        raise ValueError('FB output marker order mismatch')
     for f in [*root.glob('*.npy')]:
         f.unlink()
-    return d.pip, d.beta_std, dict(max_chain_range=round(float(d.chain_range.max()), 3))
+    notes = dict(max_chain_range=round(float(d.chain_range.max()), 3))
+    if fold_odds:
+        notes.update(odds_source='susie', odds_scope='chromosome')
+    return d.pip, d.beta_std, notes
 
 
 def arm(f, *args, **kw):
     return lambda scan, ld, out, threads: f(scan, ld, out, threads, *args, **kw)
 
 
-def learned(f, plain):
-    """Plug-in annotation prior from the method's own unannotated fit on other chromosomes."""
+def learned(f, plain, target=None):
+    """Estimate a binary enrichment from the supplied plain fit outside each target."""
     def run(scan, ld, out, threads):
-        if not (out/f'{plain}.result').exists():
+        if '_parent_pip' not in scan:
             raise Refused(f'needs the {plain} fit, which gave no answer')
-        pip = pd.read_csv(out/f'{plain}.result').pip.to_numpy()
+        # Use the exact rows whose checksum and identifiers the runner checked.
+        pip = scan['_parent_pip'].to_numpy()
+        scan = scan.drop(columns='_parent_pip')
+        if (not scan.mark.isin([0, 1]).all() or scan.chrom.isna().any()
+                or scan.chrom.nunique() < 2):
+            raise Refused('need two or more chromosomes and complete binary marks')
         pip, mark, odds = np.where(pip >= .1, pip, 0), scan.mark == 1, np.ones(len(scan))
         for c in scan.chrom.unique():
             rest = scan.chrom != c
+            if not (rest & mark).any() or not (rest & ~mark).any():
+                raise Refused('both annotation classes required outside each target')
             # Half a causal variant in each class keeps the ratio finite.
             on, off = [(pip[rest & q].sum()+.5)/(rest & q).sum() for q in (mark, ~mark)]
             odds[(scan.chrom == c) & mark] = on/off
-        name = plain+'_learned'
+        name = target or plain+'_learned'
         return f(scan.assign(**{name: odds}), ld, out, threads, name)
     return run
 
@@ -323,6 +338,8 @@ METHODS = dict(
     sbayesr=('plain', arm(gctb, ['--sbayes', 'R'], 'sbayesr', annotated=False)),
     susie_learned=('learned', learned(susie, 'susie')),
     fb_learned=('learned', learned(lambda s, l, o, t, w: fb(s, l, o, t, w, w), 'fb')),
+    fb_shared=('learned', learned(
+        lambda s, l, o, t, w: fb(s, l, o, t, w, w, fold_odds=True), 'susie', 'fb_shared')),
     sbayesrc=('learned', arm(gctb, ['--sbayes', 'RC'], 'sbayesrc')),
     gwfm=('learned', arm(gctb, ['--gwfm', 'RC'], 'gwfm')),
     susie_true=('bound', arm(susie, 'weight', 'susie_true')),

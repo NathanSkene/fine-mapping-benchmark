@@ -168,6 +168,13 @@ genome-wide analysis and cross-ancestry prediction, [Cui et al.](https://pmc.ncb
 for diffuse-effect stress tests, and [CASP](https://predictioncenter.org/)
 for the independent assessment model.
 
+When testing learned annotations, preregister the source of the training
+probabilities and the intercept scope. For matched enrichment compare
+`susie_learned` and `fb_shared` with their plain arms using the
+[shared-odds procedure](arena.md). Include parent inference in each
+standalone learner cost. Keep the earlier `fb_learned` sensitivity
+separate from strictly held-out comparisons.
+
 ## Native genome-wide runs
 
 The [native panel workflow](native-genome.md) fits GCTB, PolyFun with SuSiE,

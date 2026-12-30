@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = 'arena-fit/v2'
-PARENTS = {'susie_learned': 'susie', 'fb_learned': 'fb'}
+VERSION = 'arena-fit/v3'
+PARENTS = {'susie_learned': 'susie', 'fb_learned': 'fb', 'fb_shared': 'susie'}
 KEYS = ['cell', 'ld', 'method']
 
 
@@ -26,6 +26,7 @@ def scan_input(folder, shape):
             or len(scan) != shape[0]*shape[1]
             or not np.array_equal(scan.block, np.repeat(np.arange(shape[0]), shape[1]))
             or scan[keys].isna().any().any() or not scan.snp.is_unique
+            or scan.n.nunique() != 1 or not scan.groupby('block').chrom.nunique().eq(1).all()
             or not scan[keys].equals(sites[keys])):
         raise ValueError(f'{folder}: incorrect block layout or marker order')
     if (not np.isfinite(scan.z).all() or not np.isfinite(scan.n).all() or (scan.n <= 0).any()
@@ -36,19 +37,33 @@ def scan_input(folder, shape):
     return scan, digest(raw)
 
 
-def read_fit(folder, name, scan, scan_hash, *, allow_legacy=False):
+def ld_digest(path):
+    """Bind dtype, shape, order and matrix entries without copying the panel."""
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_fit(folder, name, scan, scan_hash, ld_hash, *, allow_legacy=False):
     """Validate the receipt before using results for scoring or prior learning."""
     path = folder/f'{name}.json'
     rec = json.loads(path.read_text())
     if ([rec.get(k) for k in KEYS] != [folder.parent.name, folder.name, name]
             or rec.get('status') not in ('ok', 'failed', 'refused')):
         raise ValueError(f'{path}: incorrect fit identity or status')
-    legacy = not {'format', 'scan_sha256', 'result_sha256', 'parent_sha256'}.intersection(rec)
+    legacy = not {'format', 'scan_sha256', 'ld_sha256', 'result_sha256', 'parent_sha256'}.intersection(rec)
     if legacy:
         if not allow_legacy:
             raise ValueError(f'{path}: unverified positional receipt requires --allow-legacy')
-    elif rec.get('format') != VERSION or rec.get('scan_sha256') != scan_hash:
+    elif rec.get('scan_sha256') != scan_hash:
         raise ValueError(f'{path}: scan or receipt version mismatch')
+    elif rec.get('format') == 'arena-fit/v2' and 'ld_sha256' not in rec:
+        if not allow_legacy:
+            raise ValueError(f'{path}: unverified LD requires --allow-legacy')
+    elif rec.get('format') != VERSION or rec.get('ld_sha256') != ld_hash:
+        raise ValueError(f'{path}: LD or receipt version mismatch')
     result = folder/f'{name}.result'
     if rec['status'] != 'ok':
         if result.exists() or 'result_sha256' in rec:

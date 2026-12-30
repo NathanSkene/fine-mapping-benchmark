@@ -308,6 +308,39 @@ class Arena(unittest.TestCase):
         self.assertAlmostEqual(good['fdp_claimed10'][0], .1, delta=.03)
         self.assertGreater(bad['fdp_claimed10'][0], .15)
 
+    def test_shared_odds(self):
+        """The shared FB arm uses the same held-out odds as SuSiE."""
+        scan = pd.DataFrame(dict(chrom=np.repeat([1, 2, 3], 4), mark=[0, 1, 1, 0]*3))
+        plain = np.tile([.2, .8, .7, .01], 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            pd.DataFrame(dict(pip=plain)).to_csv(out/'susie.result', index=False)
+            expected = methods.learned(lambda s, *_: s.susie_learned, 'susie')(
+                scan.assign(_parent_pip=plain), None, out, 1)
+            np.testing.assert_allclose(expected, np.tile([1, 3.5/.9, 3.5/.9, 1], 3))
+            for value in [0., .9]:
+                changed = np.where(scan.chrom == 1, value, plain)
+                pd.DataFrame(dict(pip=changed)).to_csv(out/'susie.result', index=False)
+                with mock.patch.object(methods, 'fb') as fit:
+                    methods.METHODS['fb_shared'][1](scan.assign(_parent_pip=changed), None, out, 1)
+                args, kw = fit.call_args
+                self.assertTrue(kw['fold_odds'])
+                self.assertEqual(args[4:], ('fb_shared', 'fb_shared'))
+                np.testing.assert_array_equal(args[0].fb_shared.iloc[:4], expected.iloc[:4])
+                self.assertNotIn('fb_shared', scan)
+            self.assertEqual(receipts.PARENTS['fb_shared'], 'susie')
+            for bad in (scan.assign(mark=0), scan.assign(chrom=1),
+                        scan.assign(mark=scan.chrom.eq(1)), scan.assign(mark=2)):
+                with self.assertRaises(methods.Refused):
+                    methods.METHODS['fb_shared'][1](bad.assign(_parent_pip=plain), None, out, 1)
+            moved = np.where(scan.chrom != 1, .2, plain)
+            with mock.patch.object(methods, 'fb') as fit:
+                methods.METHODS['fb_shared'][1](scan.assign(_parent_pip=moved), None, out, 1)
+            np.testing.assert_array_equal(fit.call_args.args[0].fb_shared.iloc[:4], 1.)
+            (out/'susie.result').unlink()
+            with self.assertRaises(methods.Refused):
+                methods.METHODS['fb_shared'][1](scan, None, out, 1)
+
     def test_learned_prior(self):
         """Odds come from other chromosomes only and point the right way."""
         with tempfile.TemporaryDirectory() as d:
@@ -319,9 +352,8 @@ class Arena(unittest.TestCase):
             for shift in (0., .9):
                 x = pip.copy()
                 x[scan.chrom == 1] = shift
-                pd.DataFrame(dict(pip=x)).to_csv(Path(d)/'m.result', index=False)
                 methods.learned(lambda s, *_: seen.append(s.m_learned.to_numpy()), 'm')(
-                    scan, None, Path(d), 1)
+                    scan.assign(_parent_pip=x), None, Path(d), 1)
             first = scan.chrom == 1
             np.testing.assert_array_equal(seen[0][first], seen[1][first])
             self.assertTrue((seen[0][scan.mark == 0] == 1).all())
@@ -533,6 +565,16 @@ class TestScoringIntegrity(unittest.TestCase):
                     self.assertEqual(d, 0.)
                 self.assertTrue(np.isnan(lo) and np.isnan(hi))
 
+    def test_fold_boundary_and_common_scale(self):
+        scan = pd.read_csv(self.out/'scan.csv')
+        for col in ['chrom', 'n']:
+            bad = scan.copy()
+            bad.loc[0, col] += 1
+            bad.to_csv(self.out/'scan.csv', index=False)
+            bad[['snp', 'block', 'chrom', 'pos']].to_csv(self.root/'sites.csv', index=False)
+            with self.assertRaises(ValueError):
+                receipts.scan_input(self.out, (2, 4, 4))
+
     def test_scan_identity_and_order(self):
         scan = self.out/'scan.csv'
         original = scan.read_bytes()
@@ -564,9 +606,26 @@ class TestScoringIntegrity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid result'):
                 run.assess(self.job, allow_legacy=True)
 
+    def test_ld_identity(self):
+        path = self.root/'ld-exact.npy'
+        matrix = np.load(path)
+        matrix[0, 1, 0] = matrix[0, 0, 1] = .1
+        np.save(path, matrix)
+        with self.assertRaisesRegex(ValueError, 'LD'):
+            run.assess(self.job, allow_legacy=True)
+
+    def test_previous_receipt_requires_explicit_replay(self):
+        rec = json.loads(self.receipt.read_text())
+        rec['format'] = 'arena-fit/v2'
+        rec.pop('ld_sha256')
+        self.receipt.write_text(json.dumps(rec))
+        with self.assertRaisesRegex(ValueError, 'allow-legacy'):
+            run.assess(self.job)
+        self.assertEqual(run.assess(self.job, allow_legacy=True)[2][0]['status'], 'ok')
+
     def test_legacy_is_explicit(self):
         rec = json.loads(self.receipt.read_text())
-        for key in ('format', 'scan_sha256', 'result_sha256'):
+        for key in ('format', 'scan_sha256', 'result_sha256', 'ld_sha256'):
             rec.pop(key)
         self.receipt.write_text(json.dumps(rec))
         pd.read_csv(self.result)[['pip', 'beta']].to_csv(self.result, index=False)

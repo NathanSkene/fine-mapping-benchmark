@@ -174,12 +174,15 @@ def fit(root, cell, ld, names, threads):
         part.replace(out/'scan.csv')
     shape = np.load(matrices(root, ld, cell), mmap_mode='r').shape
     scan, scan_hash = receipts.scan_input(out, shape)
+    ld_path = matrices(root, ld, cell)
+    ld_hash = receipts.ld_digest(ld_path)
+    panel = ld_path.stat()
     if len(set(names)) != len(names) or any(name not in METHODS for name in names):
         raise ValueError('expected distinct registered methods')
     for name in names:
         start = time.time()
         record = dict(cell=cell, ld=ld, method=name, status='ok', reason='',
-                      format=receipts.VERSION, scan_sha256=scan_hash)
+                      format=receipts.VERSION, scan_sha256=scan_hash, ld_sha256=ld_hash)
         for old in ('json', 'result', 'snpRes'):  # A failed rerun must not leave the last answer behind.
             (out/f'{name}.{old}').unlink(missing_ok=True)
         try:
@@ -189,11 +192,17 @@ def fit(root, cell, ld, names, threads):
                 parent = receipts.PARENTS[name]
                 if not (out/f'{parent}.result').exists():
                     raise Refused(f'needs the {parent} fit, which gave no answer')
-                rec, _ = receipts.read_fit(out, parent, scan, scan_hash)
+                rec, parent_fit = receipts.read_fit(out, parent, scan, scan_hash, ld_hash)
+                given['_parent_pip'] = parent_fit.pip
                 record['parent_sha256'] = rec['result_sha256']
             if role == 'bound':
                 given = pd.concat([scan, pd.read_csv(root/cell/'settings.csv')], axis=1)
-            pip, beta, notes = method(given, matrices(root, ld, cell), out, threads)
+            pip, beta, notes = method(given, ld_path, out, threads)
+            current = ld_path.stat()
+            if (current.st_dev != panel.st_dev or current.st_ino != panel.st_ino
+                    or current.st_mtime_ns != panel.st_mtime_ns
+                    or current.st_ctime_ns != panel.st_ctime_ns):
+                raise ValueError('LD changed during fitting')
             if any(np.shape(x) != (len(scan),) for x in (pip, beta)):
                 raise ValueError('expected one probability and effect per marker')
             if ld == 'covered':
@@ -254,6 +263,7 @@ def assess(job, *, allow_legacy=False):
     exact, shift, ref = [np.load(p, mmap_mode='r') for p in (
         root/'ld-exact.npy', root/'ld-shift.npy', matrices(root, folder.name, folder.parent.name))]
     scan, scan_hash = receipts.scan_input(folder, ref.shape)
+    ld_hash = receipts.ld_digest(matrices(root, folder.name, folder.parent.name))
     with np.load(folder.parent/'truth.npz') as truth:
         b, kind = truth['b'], truth['kind']
     if (exact.shape != ref.shape or shift.shape != ref.shape or b.shape != ref.shape[:2]
@@ -275,7 +285,7 @@ def assess(job, *, allow_legacy=False):
     native = {}
     for file in sorted(folder.glob('*.json')):
         name = file.stem
-        rec, d = receipts.read_fit(folder, name, scan, scan_hash, allow_legacy=allow_legacy)
+        rec, d = receipts.read_fit(folder, name, scan, scan_hash, ld_hash, allow_legacy=allow_legacy)
         # Without an answer a method made no calls. It scores as an abstention and keeps its row.
         pip, beta = np.zeros((2, *b.shape))
         if d is not None:
@@ -304,7 +314,7 @@ def summarise(root, base='susie', boots=500, workers=1, *, expected_grid=None, a
             and (f.parent/'truth.npz').exists()]
     receipts.check_grid([job[1] for job in jobs], expected_grid)
     if allow_legacy:
-        warnings.warn('Legacy positional results cannot verify the original scan or row order')
+        warnings.warn('Legacy results lack LD checksums. Positional files also lack scan and row checks.')
     task = partial(assess, allow_legacy=allow_legacy)
     with Pool(workers) as pool:
         done = pool.map(task, jobs, chunksize=1) if workers > 1 else [task(j) for j in jobs]

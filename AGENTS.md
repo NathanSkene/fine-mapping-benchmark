@@ -40,6 +40,8 @@ for the full comparison. Keep sites.csv, scan and receipt hashes, marker order
 and the parent fit for learned arms. Refused and failed attempts cannot nominate
 variants for any prediction policy. Keep legacy replay separate from new fits.
 
+For shared-odds runs verify parent receipts, equality of enrichment ratios,
+chromosome exclusion and fold centring. Report parent compute cost.
 For cohort coverage verify the raw score identity across conditions, the
 direct Gaussian likelihood, marker order and returned coefficient scale.
 Keep the mask hidden in meta and shared in covered. Validate each LD
