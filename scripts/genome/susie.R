@@ -16,6 +16,19 @@ scan <- read.delim(file.path(run, "scan.tsv"), stringsAsFactors = FALSE)
 stopifnot(!anyDuplicated(scan$SNP), identical(sort(unique(scan$CHR)), 1:22))
 output <- file.path(run, paste0(args[2], ".tsv"))
 stopifnot(!file.exists(output))
+cache <- Sys.getenv("SUSIE_LD_CACHE", NA_character_)
+pin <- Sys.getenv("SUSIE_LD_SHA256", NA_character_)
+cached <- !is.na(cache) || !is.na(pin)
+if (cached) {
+  stopifnot(!is.na(cache), !is.na(pin), !is.unsorted(scan$CHR))
+  script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+  source(file.path(dirname(script), "susie_cache.R"))
+  load_ld <- open_cache(cache, pin, mode)
+  # Never publish a partial cached prediction, even on a late checksum failure.
+  destination <- output
+  output <- paste0(destination, ".part")
+  stopifnot(!file.exists(output))
+}
 failed <- integer()
 for (chr in 1:22) {
   prefix <- paste0("discovery/ref.", chr)
@@ -30,25 +43,31 @@ for (chr in 1:22) {
     p <- p[match(d$SNP, p$SNP), ]
     stopifnot(all(d[keys] == p[keys]), all(is.finite(p$SNPVAR)), all(p$SNPVAR > 0))
   }
-  con <- file(paste0(prefix, ".bed"), "rb")
-  stopifnot(identical(as.integer(readBin(con, "raw", 3)), c(108L, 27L, 1L)))
+  if (!cached) {
+    con <- file(paste0(prefix, ".bed"), "rb")
+    stopifnot(identical(as.integer(readBin(con, "raw", 3)), c(108L, 27L, 1L)))
+  }
   for (block in unique(sites$block)) {
     i <- which(sites$block == block)
-    bytes <- as.integer(readBin(con, "raw", ceiling(n/4)*length(i)))
-    stopifnot(length(bytes) == ceiling(n/4)*length(i))
-    calls <- vapply(0:3, function(k) bitwAnd(3L, bitwShiftR(bytes, 2*k)), integer(length(bytes)))
-    x <- matrix(c(2, NA, 1, 0)[t(calls)+1], ncol=length(i))[seq_len(n), , drop=FALSE]
-    stopifnot(max(abs(colMeans(x)/2 - sites$freq[i])) < 1e-7)
     scale <- sites$sd[i]
-    if (mode == "projected") {
-      stopifnot(nrow(q) == n)
-      x <- x - q %*% crossprod(q, x)
-      scale <- apply(x, 2, sd)
-      stopifnot(all(is.finite(scale)), all(scale > 1e-9))
+    if (cached) {
+      ld <- load_ld(block, length(i))
+    } else {
+      bytes <- as.integer(readBin(con, "raw", ceiling(n/4)*length(i)))
+      stopifnot(length(bytes) == ceiling(n/4)*length(i))
+      calls <- vapply(0:3, function(k) bitwAnd(3L, bitwShiftR(bytes, 2*k)), integer(length(bytes)))
+      x <- matrix(c(2, NA, 1, 0)[t(calls)+1], ncol=length(i))[seq_len(n), , drop=FALSE]
+      stopifnot(max(abs(colMeans(x)/2 - sites$freq[i])) < 1e-7)
+      if (mode == "projected") {
+        stopifnot(nrow(q) == n)
+        x <- x - q %*% crossprod(q, x)
+        scale <- apply(x, 2, sd)
+        stopifnot(all(is.finite(scale)), all(scale > 1e-9))
+      }
     }
     prior <- if (args[2] == "polyfun") p$SNPVAR[i]/sum(p$SNPVAR[i]) else NULL
     result <- tryCatch({
-      fit <- susieR::susie_rss(z = d$Z[i], R = cor(x), n = n, L = 10L,
+      fit <- susieR::susie_rss(z = d$Z[i], R = if (cached) ld else cor(x), n = n, L = 10L,
         prior_weights = prior, estimate_residual_variance = FALSE, max_iter = 200)
       stopifnot(isTRUE(fit$converged))
       data.frame(SNP=d$SNP[i], A1=d$A1[i], A2=d$A2[i], PIP=susieR::susie_get_pip(fit),
@@ -62,7 +81,10 @@ for (chr in 1:22) {
                   quote=FALSE, row.names=FALSE, sep="\t")
     }
   }
-  close(con)
+  if (!cached) close(con)
   message("Finished chromosome ", chr)
 }
 if (length(failed)) stop("Incomplete blocks ", paste(failed, collapse=", "))
+if (cached) {
+  stopifnot(file.link(output, destination), file.remove(output))
+}

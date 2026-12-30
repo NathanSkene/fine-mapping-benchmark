@@ -66,3 +66,6 @@ Run scripts/local-ci.sh with PYTHON pointing at the benchmark interpreter
 and R_LIBS set to the project library. Keep both Actions workflows manual.
 Check undefined PolyFun summaries separately from failed coefficient fits.
 Never replace a registered failure with a diagnostic replay.
+For SuSiE inputs run scripts/genome/test_susie_cache.py. The local CI
+runner includes this test. Require exact TSV parity and rejection of
+changed panels, LD modes and damaged matrices, including late failures.

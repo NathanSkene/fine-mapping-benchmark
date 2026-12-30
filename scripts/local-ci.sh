@@ -8,6 +8,7 @@ export PYTHONDONTWRITEBYTECODE=1 R_PROFILE_USER=/dev/null _R_CHECK_FORCE_SUGGEST
 unset FM_LDTAGS
 py="${PYTHON:-python3}"
 "$py" scripts/genome/test.py
+"$py" scripts/genome/test_susie_cache.py
 "$py" scripts/arena/test.py
 "$py" scripts/arena/test_eigen.py
 for f in scripts/genome/*.sh scripts/genome/*.pbs scripts/local-ci.sh; do bash -n "$f"; done
