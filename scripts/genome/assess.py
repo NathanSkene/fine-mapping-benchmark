@@ -169,20 +169,21 @@ def credible_sets(truth, scan, run, name):
             return None
         text = path.read_text().strip()
         if not text:
-            df = pd.DataFrame(columns=['CS', 'Size', 'PIP', 'PEP', 'NumUnconvgSNPs', 'SNP'])
+            df = pd.DataFrame(columns=['CS', 'Size', 'PIP', 'PEP', 'SNP'])
         else:
             df = pd.read_csv(path, sep=r'\s+')
-            require({'CS', 'Size', 'PIP', 'PEP', 'NumUnconvgSNPs', 'SNP'}.issubset(df.columns),
+            require({'CS', 'Size', 'PIP', 'PEP', 'SNP'}.issubset(df.columns),
                     'gwfm.lcs schema mismatch')
         source = 'gwfm_lcs'
         sizes, covs, purities = [], [], []
         true_cs = 0
         covered = set()
         unconverged = 0
+        has_unconv = 'NumUnconvgSNPs' in df.columns
         for row in df.itertuples(index=False):
             size = int(row.Size)
             pep = float(row.PEP)
-            unconv = int(row.NumUnconvgSNPs)
+            unconv = int(row.NumUnconvgSNPs) if has_unconv else 0
             members = [s.strip() for s in str(row.SNP).split(',') if s.strip()]
             require(size >= 1 and len(members) == size and len(set(members)) == size,
                     'gwfm.lcs invalid CS size or duplicate SNP')

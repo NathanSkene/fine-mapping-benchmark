@@ -399,6 +399,16 @@ class Contracts(unittest.TestCase):
             self.assertEqual(g_res['unconverged_cs'], 1)
             self.assertTrue(np.isnan(g_res['mean_min_abs_corr']))
 
+            # GCTB 2.5.5 omits NumUnconvgSNPs when zero local CS are emitted
+            (run / 'gwfm.lcs').write_text(
+                '          CS         Size          PIP          PGV    PGVenrich          PEP          SNP \n'
+            )
+            g_empty = credible_sets(truth, scan, run, 'gwfm')
+            self.assertEqual(g_empty['n_cs'], 0)
+            self.assertEqual(g_empty['unconverged_cs'], 0)
+            self.assertTrue(np.isnan(g_empty['empirical_coverage']))
+            self.assertAlmostEqual(g_empty['recall_cs'], 0.0)
+
             # Malformed CS files must raise ValueError
             for bad in [
                 'block\tcs_id\tsize\tcoverage\tmin_abs_corr\tmedian_abs_corr\tsnps\n1\tL1\t2\t0.95\t0.8\t0.9\ts1\n',
