@@ -19,9 +19,18 @@ def load_chr(c):
     return pd.read_csv(f'discovery/ref.{c}.tsv', sep='\t')
 
 
-def train(c, sites):
+def train(c, sites, columns=None):
+    """Validate the full BED, then decode only the requested markers."""
     n = int(sites.N.iloc[0])
-    return unpack(read_bed(Path(f'discovery/ref.{c}.bed'), n, len(sites)), np.arange(n))
+    packed = read_bed(Path(f'discovery/ref.{c}.bed'), n, len(sites))
+    if columns is None:
+        return unpack(packed, np.arange(n))
+    columns = np.asarray(columns)
+    require(columns.ndim == 1 and columns.dtype.kind in 'biu' and
+            (len(columns) == len(sites) if columns.dtype.kind == 'b' else
+             (columns >= 0).all() and (columns < len(sites)).all()), 'invalid BED selection')
+    # Match train(c, sites)[:, columns] layout for downstream BLAS.
+    return np.asfortranarray(unpack(packed[columns], np.arange(n)))
 
 
 def complete(sites):
@@ -73,8 +82,9 @@ def simulate(sites, sample, trait, seed):
     for c, frame in sites.groupby('CHR'):
         index = frame.index[truth[frame.index] != 0]
         if len(index):
-            x = np.vstack([train(c, frame), np.load(f'assessor/target.{c}.npy')])
-            x = x[:, frame.index.get_indexer(index)]
+            columns = frame.index.get_indexer(index)
+            target = np.load(f'assessor/target.{c}.npy', mmap_mode='r')
+            x = np.vstack([train(c, frame, columns), target[:, columns]])
             mean = 2*sites.freq.to_numpy()[index]
             g += (np.where(x < 0, mean, x)-mean) @ (truth[index]/sites.sd.to_numpy()[index])
     if count:

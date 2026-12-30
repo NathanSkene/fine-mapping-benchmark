@@ -192,7 +192,7 @@ def assess(run, destination, candidate=None):
         for key, w in native.items():
             scores[key] += x @ w[d.index]
         keep = d.index.isin(selected)
-        a.append(train(c, s)[:, keep])
+        a.append(train(c, s, keep))
         b.append(x[:, keep])
     x, xt = np.column_stack(a).astype(float), np.column_stack(b)
     for key, subset in selections.items():

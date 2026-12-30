@@ -182,6 +182,13 @@ plain SuSiE and joint Functional BEATRICE. It adds real measured expression,
 an independent population holdout and paired annotation controls. Report the
 small local data runs as open development experiments.
 
+The genome workflow decodes PLINK calls in tiles. Simulation reads only
+the causal columns for the genetic component of the phenotype, then uses
+all eligible columns for discovery regression. Prediction selects the union
+of the registered ridge budgets before decoding discovery genotypes. All
+native effect predictions still use every marker. Require the same marker
+order, alleles, held-out assignments and predictions across implementations.
+
 ## Legacy R sampler correction in round 5
 
 The previous pooled SBayesRC approximation used region-specific annotation
