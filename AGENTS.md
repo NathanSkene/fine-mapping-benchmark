@@ -61,3 +61,8 @@ truth projections private to a single assessor invocation.
 
 For GCTB panel changes, also run scripts/arena/test_eigen.py with both
 exporters. Verify cache identity and serial versus parallel file equality.
+
+Run scripts/local-ci.sh with PYTHON pointing at the benchmark interpreter
+and R_LIBS set to the project library. Keep both Actions workflows manual.
+Check undefined PolyFun summaries separately from failed coefficient fits.
+Never replace a registered failure with a diagnostic replay.

@@ -1,4 +1,4 @@
-# Runs `R CMD check` on push / PR to main, reproducing a clean local
+# Runs `R CMD check` on manual dispatch, reproducing a clean local
 # `R CMD check` (Status: OK).
 #
 # Dependency notes (why this isn't the vanilla r-lib template):
@@ -20,10 +20,7 @@
 name: R-CMD-check
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions: read-all
 

@@ -276,3 +276,21 @@ projections and optional Blood LD pair export. Retain reference comparisons
 and record backend selection with the software versions for each round.
 
 Check [GCTB panel integrity and worker limits](arena-panels.md) before reusing LD.
+
+## Missing PolyFun summaries
+
+Preserve the original exit status and declare the method unscored if it
+fails. The [secondary diagnostic](polyfun-diagnostic.md) checks whether
+valid chromosome-held-out coefficients were present when reporting failed.
+A zero heritability denominator makes the corresponding ratio undefined.
+Report that diagnostic separately, including the number of blocks with
+constant prior weights. Such blocks cannot establish a benefit from
+functional weighting within the locus.
+
+## Local verification
+
+Run `scripts/local-ci.sh` in the project environment. Set `PYTHON` to the
+interpreter and `R_LIBS` to the R package library if necessary. This runs the
+genome and arena tests, shell syntax checks, prospective round checks and
+an R package build and check. The script prints the log directory. Both
+hosted workflows require manual dispatch. Use only synthetic fixtures in CI.
